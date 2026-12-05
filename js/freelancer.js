@@ -139,6 +139,7 @@ function renderF(p, quiet) {
   else if (p === 'upload')    html = fUpload();
   else if (p === 'earnings')  html = fEarnings();
   else if (p === 'profile')   html = fProfile();
+  else if (p === 'settings') html = axStudioAccountSettings();
   if (html === null) return;
 
 // quiet = background repaint after a sync finished. Identical markup means the
