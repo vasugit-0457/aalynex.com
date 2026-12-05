@@ -106,6 +106,7 @@ function renderC(p, quiet) {
   else if (p === 'profile')  html = cProfile();
   else if (p === 'browse')   html = cBrowseFreelancers();
   else if (p === 'managed')  html = cManagedEditing();
+  else if (p === 'settings') html = axStudioAccountSettings();
   if (html === null) return;
 
   // quiet = background repaint after a sync finished. If the freshly built
