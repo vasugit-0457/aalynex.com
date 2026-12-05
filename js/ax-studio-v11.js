@@ -3,8 +3,8 @@
   'use strict';
   const roles = ['creator', 'freelancer'];
   const labels = {
-    creator: {home:'Overview',new:'Post / Manage',projects:'My Projects',browse:'Browse Freelancers',chat:'Messages',payment:'Payments',rate:'Rate Freelancer',profile:'Profile',managed:'Managed Editing',contentai:'AI Ideas & Scripts',aisuggest:'AI Ideas & Scripts',analyzer:'AI Channel Analyzer',thumbnail:'AI Thumbnail Maker'},
-    freelancer:{home:'Overview',browse:'Browse Projects',ongoing:'Ongoing Work',chat:'Messages',negotiate:'Negotiate',upload:'Upload Work',earnings:'Earnings',profile:'My Profile'}
+    creator: {home:'Overview',new:'Post / Manage',projects:'My Projects',browse:'Browse Freelancers',chat:'Messages',payment:'Payments',rate:'Rate Freelancer',profile:'Profile',settings:'Settings',managed:'Managed Editing',contentai:'AI Ideas & Scripts',aisuggest:'AI Ideas & Scripts',analyzer:'AI Channel Analyzer',thumbnail:'AI Thumbnail Maker'},
+    freelancer:{home:'Overview',browse:'Browse Projects',ongoing:'Ongoing Work',chat:'Messages',negotiate:'Negotiate',upload:'Upload Work',earnings:'Earnings',profile:'My Profile',settings:'Settings'}
   };
   function init(role) {
     const p = role[0], screen = document.getElementById('screen-'+role);
@@ -49,3 +49,18 @@
   function start(){roles.forEach(init);}
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
 })();
+
+/* Shared account settings — existing public policy routes; no account mutation. */
+function axStudioAccountSettings() {
+  return `<div class="page-head"><h2>Settings</h2><p>Manage your account information and review Aalynex policies.</p></div>
+  <section class="ax-account-settings" aria-label="Account and legal settings">
+    <div class="ax-account-settings-head"><h3>Account &amp; privacy</h3><p>Understand how your account and personal information are handled.</p></div>
+    <a class="ax-account-setting-row" href="/privacy.html" target="_blank" rel="noopener"><span><strong>Privacy Policy</strong><small>Learn how Aalynex collects, uses and protects your information.</small></span><span aria-hidden="true">&#8599;</span></a>
+    <a class="ax-account-setting-row" href="/terms.html" target="_blank" rel="noopener"><span><strong>Terms of Service</strong><small>Read the terms that apply when using Aalynex.</small></span><span aria-hidden="true">&#8599;</span></a>
+    <a class="ax-account-setting-row" href="/community-guidelines.html" target="_blank" rel="noopener"><span><strong>Community Guidelines</strong><small>Review the standards for working with others on the platform.</small></span><span aria-hidden="true">&#8599;</span></a>
+  </section>
+  <section class="ax-account-settings ax-account-danger" aria-label="Account deletion">
+    <div class="ax-account-settings-head"><h3>Delete account</h3><p>Request deletion of your account and associated personal data. Email verification is required. Unresolved projects or required financial records may need review.</p></div>
+    <a class="ax-account-setting-row" href="/delete-account.html" target="_blank" rel="noopener"><span><strong>Request account deletion</strong><small>Open the existing verified request form. Your account is not deleted by opening this page.</small></span><span aria-hidden="true">&#8599;</span></a>
+  </section>`;
+}
