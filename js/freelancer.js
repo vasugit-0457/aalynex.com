@@ -529,15 +529,16 @@ function fViewNegotiate(id) {
   const confirm = document.getElementById('modal-confirm');
   confirm.textContent = 'Send Counter-Offer';
   // Keep this form open until validated; other modal flows are unchanged.
+  let submitting = false;
   const action = async () => {
-    if (confirm.disabled) return;
-    confirm.disabled = true;
+    if (submitting) return;
+    submitting = true;
+    const account = CU?.id, epoch = window._accountSessionEpoch || 0;
     try {
       const result = await sendCounter(p.id);
-      if (confirm.onclick === action && result === true) closeModal();
-    } finally {
-      if (confirm.onclick === action) confirm.disabled = false;
-    }
+      if (confirm.onclick === action && CU?.id === account &&
+          (window._accountSessionEpoch || 0) === epoch && result === true) closeModal();
+    } finally { submitting = false; }
   };
   confirm.onclick = action;
 }
