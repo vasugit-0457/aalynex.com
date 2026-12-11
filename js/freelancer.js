@@ -743,59 +743,157 @@ async function axUploadScopedPreview(file, projectId) {
   return data.key;
 }
 
-async function uploadFinalVideo(pid) {
-  const fileInput = document.getElementById('final-video-input-' + pid);
-  const btn       = document.getElementById('final-video-btn-' + pid);
-  const progWrap  = document.getElementById('final-progress-wrap-' + pid);
-  const progFill  = document.getElementById('final-progress-fill-' + pid);
-  const note      = document.getElementById('final-note-' + pid)?.value || '';
-
-  if (!fileInput || !fileInput.files || !fileInput.files.length) { showToast('Please select a final video file first', 'err', ''); return; }
-  const file = fileInput.files[0];
-  const MAX_SIZE = 5 * 1024 * 1024 * 1024;
-  if (file.size > MAX_SIZE) { showToast('File too large. Maximum size is 5 GB for secure project-linked upload.', 'err', ''); return; }
-
-  const proj = DB.projects().find(x => x.id === pid);
-  if (!proj) return;
-
-  btn.disabled = true; btn.textContent = 'Uploading…'; btn.classList.add('btn-loading');
-  if (progWrap) { progWrap.classList.add('show'); progFill.style.width = '0%'; }
-
-  let fileUrl = null;
+// Session-scoped delivery journal. Retries retain the exact file, keys and message IDs.
+// Never expose an unconfirmed final as a chat bubble or let chat Retry skip delivery stages.
+const axFinalDeliveries = new Map();
+function axClearFinalDeliveries() {
+  for (const d of axFinalDeliveries.values()) {
+    d.cancelled = true;
+    d.controller?.abort();
+    d.previewMessage?.controller?.abort();
+    d.finalMessage?.controller?.abort();
+  }
+  axFinalDeliveries.clear();
+}
+function axFinalAssert(d) {
+  if (d.cancelled || !d.owner.owns() || CU?.role !== 'freelancer') throw Error('Account changed.');
+}
+async function axFinalCheckProject(d) {
+  axFinalAssert(d);
+  await axChatSession(d);
+  const {data,error}=await axChatWait(d,supaClient.from('projects').select('id,creator_id,freelancer_id,status')
+    .eq('id',d.pid).eq('freelancer_id',d.myId).eq('creator_id',d.otherId).maybeSingle());
+  axFinalAssert(d);
+  if(error || data?.id!==d.pid || data.creator_id!==d.otherId || data.freelancer_id!==d.myId || data.status!=='ongoing')
+    throw Error('Project is no longer available for this delivery.');
+}
+async function axFinalUploadObject(d,file,kind) {
+  await axFinalCheckProject(d);
+  const mime=file.type||(kind==='final'?'video/mp4':'video/webm');
+  const {data,error}=await axChatWait(d,supaClient.functions.invoke('project-media-v2',{
+    body:{action:'upload',projectId:d.pid,kind,fileName:file.name,fileType:mime,size:file.size}
+  }));
+  axFinalAssert(d);
+  const prefix='users/'+d.myId+'/projects/'+d.pid+'/'+kind+'/';
+  if(error||typeof data?.uploadUrl!=='string'||!data.uploadUrl||typeof data?.key!=='string'||
+     !data.key.startsWith(prefix)||!/^[A-Za-z0-9._-]{1,175}$/.test(data.key.slice(prefix.length)))
+    throw Error('Secure '+kind+' upload authorization failed.');
+  await axChatSession(d);
+  axFinalAssert(d);
+  const controller=new AbortController();d.controller=controller;
   try {
-    if (!supaClient) throw Error('Authenticated cloud connection required for final delivery.');
-    if (progFill) progFill.style.width = '10%';
-    const previewFile = await axMakeSafePreview(file,proj.title);
-    const previewKey = await axUploadScopedPreview(previewFile,pid);
-    if (progFill) progFill.style.width = '35%';
-    const previewSent=await sendMsg(CU.id,proj.creatorId,previewKey,previewFile.name,`Project Preview: ${proj.title}`);
-    if(!previewSent?.ok||!axDeliveryRevision.validId(previewSent.id))throw Error('Watermarked preview was not confirmed with a valid message ID. Do not retry blindly.');
-    const s3Key = await axUploadScopedFinal(file,pid);
-    if (progFill) progFill.style.width = '75%';
-    fileUrl=s3Key;
-
-    // Bind this exact final to the preview uploaded during this submission.
-    // Stored in the existing text field; no payment/schema changes required.
-    const msgText = (note ? `Final Delivery: ${note}` : 'Final Delivery') +
-      ' [AXPV:' + previewSent.id + ']';
-    const sent = await sendMsg(CU.id, proj.creatorId, fileUrl, file.name, msgText);
-    if (!sent?.ok) throw Error('File uploaded securely, but chat delivery was not confirmed. Contact support before retrying.');
-    if (supaClient) {
-      const {error:deliveredError}=await supaClient.from('projects').update({ edited_uploaded: true }).eq('id', proj.id);
-      if (deliveredError) throw deliveredError;
+    const put=await fetch(data.uploadUrl,{method:'PUT',body:file,headers:{'Content-Type':mime},signal:controller.signal});
+    axFinalAssert(d);
+    if(!put.ok)throw Error('Secure '+kind+' upload failed ('+put.status+').');
+    return data.key;
+  } finally {if(d.controller===controller)d.controller=null;}
+}
+function axFinalMessage(d,kind) {
+  const preview=kind==='preview';
+  const text=preview?'Project Preview: '+d.title:
+    (d.note?'Final Delivery: '+d.note:'Final Delivery')+' [AXPV:'+d.previewMessage.id+']';
+  return {id:crypto.randomUUID(),myId:d.myId,otherId:d.otherId,owner:d.owner,
+    key:[d.myId,d.otherId].sort().join('_'),text,fileUrl:preview?d.previewKey:d.finalKey,
+    time:Date.now(),conversationId:null,replyToMessageId:null,cancelled:false,status:'sending'};
+}
+async function axFinalSend(d,e) {
+  await axFinalCheckProject(d);
+  if(!e.conversationId)e.conversationId=await axChatConversation(e);
+  let row=await axChatLookup(e);
+  if(!row){
+    await axChatSession(e);axFinalAssert(d);
+    const result=await axChatWait(e,supaClient.from('messages').insert({
+      id:e.id,conversation_id:e.conversationId,sender_id:e.myId,receiver_id:e.otherId,text:e.text,file_url:e.fileUrl
+    }).select('*').single());
+    if(result.error){
+      if(result.error.code!=='23505')throw result.error;
+      row=await axChatLookup(e);
+    }else row=result.data;
+  }
+  axFinalAssert(d);
+  if(!axChatSameRow(e,row))throw Error('Delivery message not confirmed.');
+  axChatConfirm(e,row);
+}
+async function axRunFinalDelivery(d,progress) {
+  await axFinalCheckProject(d);
+  if(!d.previewKey){
+    progress('10%');
+    const preview=await axMakeSafePreview(d.file,d.title);
+    axFinalAssert(d);
+    d.previewKey=await axFinalUploadObject(d,preview,'preview');
+  }
+  progress('35%');
+  // Do not publish a new preview before its original has successfully uploaded.
+  if(!d.finalKey)d.finalKey=await axFinalUploadObject(d,d.file,'final');
+  progress('75%');
+  if(!d.previewMessage)d.previewMessage=axFinalMessage(d,'preview');
+  await axFinalSend(d,d.previewMessage);
+  if(!axDeliveryRevision.validId(d.previewMessage.id))throw Error('Invalid confirmed preview ID.');
+  if(!d.finalMessage)d.finalMessage=axFinalMessage(d,'final');
+  await axFinalSend(d,d.finalMessage);
+  await axFinalCheckProject(d);
+  const {data,error}=await axChatWait(d,supaClient.from('projects').update({edited_uploaded:true})
+    .eq('id',d.pid).eq('freelancer_id',d.myId).eq('creator_id',d.otherId).eq('status','ongoing')
+    .select('id,creator_id,freelancer_id,edited_uploaded').maybeSingle());
+  axFinalAssert(d);
+  if(error)throw error;
+  if(data?.id!==d.pid||data.creator_id!==d.otherId||data.freelancer_id!==d.myId||data.edited_uploaded!==true)
+    throw Error('Delivery flag not confirmed. Retry this submission.');
+  DB.saveProjects(DB.projects().map(p=>p.id===d.pid?{...p,editedUploaded:true}:p));
+  progress('100%');
+}
+async function uploadFinalVideo(pid) {
+  const input=document.getElementById('final-video-input-'+pid);
+  const btn=document.getElementById('final-video-btn-'+pid);
+  const wrap=document.getElementById('final-progress-wrap-'+pid);
+  const fill=document.getElementById('final-progress-fill-'+pid);
+  const proj=DB.projects().find(x=>x.id===pid);
+  if(!input||!btn||btn.disabled)return;
+  if(!supaClient||!CU?.id||CU.role!=='freelancer'||proj?.freelancerId!==CU.id||!proj.creatorId||proj.status!=='ongoing'){
+    showToast('Sign in as the assigned editor to deliver this project.','err','');return;
+  }
+  for(const [key,entry] of axFinalDeliveries)if(!entry.owner.owns())axFinalDeliveries.delete(key);
+  const owner=axChatOwner(CU.id);
+  const key=JSON.stringify([owner.id,owner.epoch,pid]);
+  let d=axFinalDeliveries.get(key);
+  const selected=input.files?.[0];
+  if(d?.busy)return;
+  if(d && selected && selected!==d.file){
+    showToast('A delivery is pending. Reopen this upload form without selecting a new file to resume the original.','err','');return;
+  }
+  if(!d){
+    if(!selected||!Number.isSafeInteger(selected.size)||selected.size<=0||selected.size>5*1024*1024*1024){
+      showToast('Select a non-empty final video up to 5 GB.','err','');return;
     }
-    proj.editedUploaded = true;
-    DB.saveProjects(DB.projects());
-
-    if (progFill) progFill.style.width = '100%';
-    sendFinalUploadNotificationEmail(proj.creatorId, proj.title);
-    closeModal();
-    showToast('Final video uploaded and sent to creator!', 'ok', '');
-    fPage('upload', document.querySelector('[data-page="upload"]'));
-  } catch (err) {
-    showToast('Upload failed: '+String(err?.message || 'Please retry.'), 'err', '');
-    if (btn) { btn.disabled = false; btn.textContent = 'Upload Final Video →'; btn.classList.remove('btn-loading'); }
-    if (progWrap) progWrap.classList.remove('show');
+    if(axFinalDeliveries.size>=10){showToast('Resume pending deliveries before starting more.','err','');return;}
+    d={pid,myId:owner.id,otherId:proj.creatorId,owner,file:selected,title:proj.title,
+      note:document.getElementById('final-note-'+pid)?.value||'',busy:false,cancelled:false};
+    axFinalDeliveries.set(key,d);
+  }
+  const editing=()=>d.owner.owns()&&!d.cancelled&&document.getElementById('final-video-btn-'+pid)===btn;
+  const progress=value=>{if(editing()&&fill)fill.style.width=value;};
+  d.busy=true;btn.disabled=true;btn.textContent='Uploading…';btn.classList.add('btn-loading');
+  wrap?.classList.add('show');
+  let saved=false;
+  try{
+    await axRunFinalDelivery(d,progress);
+    axFinalAssert(d);
+    saved=true;axFinalDeliveries.delete(key);
+    try{Promise.resolve(sendFinalUploadNotificationEmail(d.otherId,d.title)).catch(()=>{});}catch(_){}
+    if(editing()){
+      closeModal();showToast('Final video uploaded and sent to creator!','ok','');
+      fPage('upload',document.querySelector('[data-page="upload"]'));
+    }
+  }catch(error){
+    if(editing())showToast('Delivery not confirmed: '+String(error?.message||'Please retry.')+' Resume this submission; do not upload a different file yet.','err','');
+  }finally{
+    d.busy=false;
+    if(!saved&&editing()){
+      btn.disabled=false;btn.textContent='Retry Final Delivery →';btn.classList.remove('btn-loading');
+      wrap?.classList.remove('show');
+    }
+    // Before any confirmed upload/message, allow a fresh selection.
+    if(!saved&&!d.previewKey&&!d.finalKey&&!d.previewMessage&&!d.finalMessage)axFinalDeliveries.delete(key);
   }
 }
 
