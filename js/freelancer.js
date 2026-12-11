@@ -923,14 +923,19 @@ function fProfile() {
 
       <div class="det-card">
         <h4>Resume / CV</h4>
+        <p style="font-size:.75rem;color:var(--text-3);margin-bottom:10px;">Choose whether your current CV appears in creator portfolios. Only share a CV you intend creators to see.</p>
         ${u.resume_url ? `
           <div class="alert alert-s" style="align-items:center; display:flex;">
             <span style="flex:1;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Resume Uploaded</span>
-            <a href="${safeUrl(u.resume_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs" style="margin-right:8px; text-decoration:none;">View</a>
+            <button type="button" class="btn btn-ghost btn-xs" style="margin-right:8px;" data-app-click="${appEvent("axOpenResume", [String(u.id)])}">View</button>
             <label class="btn btn-primary btn-xs" style="cursor:pointer; margin:0;">
               Replace
               <input type="file" id="bio-resume-replace" accept="application/pdf" style="display:none;" onchange="uploadResume(this)">
             </label>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:10px;">
+            <span style="font-size:.75rem;color:var(--text-3);">${u.resume_shared_with_creators === true ? "Sharing with creators: On" : "Sharing with creators: Off"}</span>
+            <button type="button" class="btn btn-ghost btn-xs" data-app-click="${appEvent("axSaveResumeSharing", [u.resume_shared_with_creators !== true])}">${u.resume_shared_with_creators === true ? "Stop sharing" : "Share with creators"}</button>
           </div>
         ` : `
           <label class="upload-area" style="display:block; cursor:pointer;">
@@ -985,7 +990,6 @@ function saveFProfile() {
       role: CU.role,
       skills: CU.skills || [],
       portfolio_links: CU.portfolio_links || {},
-      resume_url: CU.resume_url || '',
       photo_url: CU.photo_url || '',
       experience: CU.experience || []
     }, { onConflict: 'id' }).then(({ error }) => {
@@ -1036,6 +1040,7 @@ async function loadFreelancerProfile() {
       CU.skills = data.skills || [];
       CU.portfolio_links = data.portfolio_links || {};
       CU.resume_url = data.resume_url || '';
+      CU.resume_shared_with_creators = data.resume_shared_with_creators === true;
       CU.photo_url = data.photo_url || '';
       CU.experience = data.experience || [];
       CU.specialization = data.specialization || '';
@@ -1100,21 +1105,57 @@ async function uploadProfilePhoto(input) {
   }
 }
 
-async function uploadResume(input) {
-  const file = input.files[0];
-  if (!file) return;
-  showToast('Uploading resume...', 'info', '');
-  if (supaClient) {
-    const path = CU.id + '/' + Date.now() + '.pdf';
-    const { error } = await supaClient.storage.from('resumes').upload(path, file, { upsert: true });
-    if (error) { showToast('Upload failed: ' + error.message, 'err', ''); return; }
-    const { data: urlData } = supaClient.storage.from('resumes').getPublicUrl(path);
-    CU.resume_url = urlData.publicUrl;
-    await supaClient.from('profiles').upsert({ id: CU.id, resume_url: CU.resume_url });
+// Resume mutations are serialized for the current account.
+let axResumeMutation = null;
+async function axSaveResumeSharing(shared) {
+  if (!supaClient || !CU?.id || CU.role !== 'freelancer' || typeof shared !== 'boolean') return;
+  const account = CU.id, epoch = window._accountSessionEpoch || 0, oldUrl = CU.resume_url;
+  if (!axResumeObjectPath(oldUrl, account)) return;
+  const current = () => CU?.id === account && (window._accountSessionEpoch || 0) === epoch;
+  if (axResumeMutation && axResumeMutation.account === account && axResumeMutation.epoch === epoch) return;
+  const task = { account, epoch }; axResumeMutation = task;
+  try {
+    const { data, error } = await supaClient.from('profiles').update({ resume_shared_with_creators: shared })
+      .eq('id', account).eq('role', 'freelancer').eq('resume_url', oldUrl)
+      .select('id,resume_shared_with_creators').single();
+    if (!current()) return;
+    if (error || data?.id !== account || data.resume_shared_with_creators !== shared) throw Error('Sharing preference not saved');
+    CU.resume_shared_with_creators = shared;
     DB.setCurrentUser(CU);
-    showToast('Resume uploaded and saved!', 'ok', '');
+    showToast(shared ? 'Resume sharing enabled for creators.' : 'Resume sharing disabled.', 'ok', '');
     renderF('profile');
-  }
+  } catch (_) { if (current()) showToast('Could not save resume sharing. Please retry.', 'err', ''); }
+  finally { if (axResumeMutation === task) axResumeMutation = null; }
+}
+
+async function uploadResume(input) {
+  const file = input.files?.[0];
+  if (!file || !supaClient || !CU?.id || CU.role !== 'freelancer') return;
+  const account = CU.id, epoch = window._accountSessionEpoch || 0;
+  const current = () => CU?.id === account && (window._accountSessionEpoch || 0) === epoch;
+  if (axResumeMutation && axResumeMutation.account === account && axResumeMutation.epoch === epoch) return;
+  const task = { account, epoch }; axResumeMutation = task;
+  try {
+    if (!/\.pdf$/i.test(file.name) || (file.type && file.type !== 'application/pdf')) throw Error('Choose a PDF resume.');
+    if (await file.slice(0, 5).text() !== '%PDF-') throw Error('Choose a valid PDF resume.');
+    if (!current()) return;
+    showToast('Uploading resume...', 'info', '');
+    const path = account + '/' + Date.now() + '_' + crypto.randomUUID() + '.pdf';
+    const { error } = await supaClient.storage.from('resumes').upload(path, file, { upsert: false, contentType: 'application/pdf' });
+    if (!current()) return;
+    if (error) throw Error('Upload failed: ' + error.message);
+    const { data, error: saveError } = await supaClient.from('profiles')
+      .update({ resume_url: path, resume_shared_with_creators: false }).eq('id', account).eq('role', 'freelancer')
+      .select('id,resume_url,resume_shared_with_creators').single();
+    if (!current()) return;
+    if (saveError || data?.id !== account || data.resume_url !== path || data.resume_shared_with_creators !== false) throw Error('Resume uploaded but profile save failed. Please retry.');
+    CU.resume_url = path;
+    CU.resume_shared_with_creators = false;
+    DB.setCurrentUser(CU);
+    showToast('Resume saved. Choose whether to share it with creators.', 'ok', '');
+    renderF('profile');
+  } catch (e) { if (current()) showToast(e.message || 'Resume upload failed.', 'err', ''); }
+  finally { if (axResumeMutation === task) axResumeMutation = null; }
 }
 
 async function addSkill(s) {
