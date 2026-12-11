@@ -750,8 +750,7 @@ function axClearFinalDeliveries() {
   for (const d of axFinalDeliveries.values()) {
     d.cancelled = true;
     d.controller?.abort();
-    d.previewMessage?.controller?.abort();
-    d.finalMessage?.controller?.abort();
+    for(const e of [d.previewMessage,d.finalMessage])if(e){e.cancelled=true;e.controller?.abort();}
   }
   axFinalDeliveries.clear();
 }
@@ -859,7 +858,15 @@ async function uploadFinalVideo(pid) {
   const selected=input.files?.[0];
   if(d?.busy)return;
   if(d && selected && selected!==d.file){
-    showToast('A delivery is pending. Reopen this upload form without selecting a new file to resume the original.','err','');return;
+    // Before any message attempt there is no published revision to reconcile.
+    // Explicitly selecting a different file may start over; never delete old S3 keys.
+    if(d.previewMessage||d.finalMessage){
+      showToast('A delivery message is pending. Reopen this upload form to resume the original.','err','');return;
+    }
+    if(!Number.isSafeInteger(selected.size)||selected.size<=0||selected.size>5*1024*1024*1024){
+      showToast('Select a non-empty final video up to 5 GB.','err','');return;
+    }
+    axFinalDeliveries.delete(key);d=null;
   }
   if(!d){
     if(!selected||!Number.isSafeInteger(selected.size)||selected.size<=0||selected.size>5*1024*1024*1024){
@@ -944,9 +951,9 @@ function fViewUpload(id) {
     const label=document.getElementById('final-file-label-'+id);
     const note=document.getElementById('final-note-'+id);
     const button=document.getElementById('final-video-btn-'+id);
-    if(input)input.disabled=true;
-    if(label)label.textContent='Pending delivery: '+pending.file.name;
-    if(note){note.value=pending.note;note.disabled=true;}
+    if(input)input.disabled=!!(pending.busy||pending.previewMessage||pending.finalMessage);
+    if(label)label.textContent='Pending delivery: '+pending.file.name+(input&&!input.disabled?' — or choose a new file':'');
+    if(note){note.value=pending.note;note.disabled=!!(pending.busy||pending.previewMessage||pending.finalMessage);}
     if(button){button.textContent=pending.busy?'Delivery in progress…':'Retry Final Delivery →';}
   }
 }
