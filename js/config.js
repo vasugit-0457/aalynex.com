@@ -13,7 +13,17 @@ window.isPublicProfileView = !!__profileParam;
 
 /* ── AWS S3 HELPERS ── */
 const S3_EDGE_URL = 'https://sfzbrygqpodjinhpagaz.supabase.co/functions/v1/get-s3-url';
-const s3UrlCache = {}; // { [key]: { url, expiry } }
+// Never cache bearer URLs across authorization checks.
+let s3DownloadAuthEpoch = 0;
+let s3DownloadAuthUser;
+function s3TrackDownloadAuth(event, session) {
+  const userId = session?.user?.id ?? null;
+  if (event === 'SIGNED_OUT' ||
+      (s3DownloadAuthUser !== undefined && s3DownloadAuthUser !== userId)) {
+    ++s3DownloadAuthEpoch;
+  }
+  s3DownloadAuthUser = userId;
+}
 
 async function s3Upload(file, folder) {
   // ✅ FIX: Session token lo, anon key nahi
@@ -51,24 +61,33 @@ async function s3GetUrl(fileKey) {
   if (/\/projects\/[A-Za-z0-9_-]+\/(preview|final|chat|source)\//.test(String(fileKey))) {
     throw Error('Project media must use the project-scoped verified signer.');
   }
-  // Cache check (13 min)
-  if (s3UrlCache[fileKey] && s3UrlCache[fileKey].expiry > Date.now()) {
-    return s3UrlCache[fileKey].url;
-  }
-  const { data: { session } } = await supaClient.auth.getSession();
-  if (!session) return null;
+  const authEpoch = s3DownloadAuthEpoch;
+  const accountEpoch = window._accountSessionEpoch || 0;
+  const stillCurrent = () => authEpoch === s3DownloadAuthEpoch &&
+    accountEpoch === (window._accountSessionEpoch || 0);
+  const { data, error } = await supaClient.auth.getSession();
+  const session = data?.session;
+  if (error || !session?.user?.id || !session.access_token || !stillCurrent()) return null;
 
   const res = await fetch(S3_EDGE_URL, {
     method: 'POST',
+    cache: 'no-store',
     headers: {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${session.access_token}`
     },
     body: JSON.stringify({ action: 'download', fileKey })
   });
+  if (!stillCurrent()) return null;
   if (!res.ok) { console.error('[S3] get-s3-url DOWNLOAD failed — HTTP ' + res.status + ' (check Edge Function CORS / origin allowlist for this domain)'); return null; }
   const { downloadUrl } = await res.json();
-  s3UrlCache[fileKey] = { url: downloadUrl, expiry: Date.now() + 13 * 60 * 1000 };
+  if (!stillCurrent() || typeof downloadUrl !== 'string' || !downloadUrl) return null;
+
+  // A response issued to an earlier session must never reach the new account.
+  const latest = await supaClient.auth.getSession();
+  if (latest.error || !stillCurrent() ||
+      latest.data?.session?.user?.id !== session.user.id ||
+      latest.data?.session?.access_token !== session.access_token) return null;
   return downloadUrl;
 }
 
@@ -85,6 +104,8 @@ try {
   } else {
     supaClient = window.supabaseClient;
   }
+  // Synchronous callback; do not call Auth APIs from inside this listener.
+  supaClient.auth.onAuthStateChange(s3TrackDownloadAuth);
   console.log("✅ Supabase client initialized");
 } catch (e) {
   console.warn("Supabase init failed:", e);
