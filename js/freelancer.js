@@ -938,6 +938,17 @@ function fViewUpload(id) {
     <button class="btn btn-primary" style="width:100%;" id="final-video-btn-${escapeHtml(p.id)}" data-app-click="${appEvent("uploadFinalVideo", [String(p.id ?? '')])}">Upload Final Video &#8594;</button>`;
   showModal('Upload for: ' + p.title, bodyHtml, () => {});
   document.getElementById('modal-confirm').textContent = 'Close';
+  const pending=axFinalDeliveries.get(JSON.stringify([CU?.id,window._accountSessionEpoch||0,id]));
+  if(pending?.owner.owns()&&!pending.cancelled){
+    const input=document.getElementById('final-video-input-'+id);
+    const label=document.getElementById('final-file-label-'+id);
+    const note=document.getElementById('final-note-'+id);
+    const button=document.getElementById('final-video-btn-'+id);
+    if(input)input.disabled=true;
+    if(label)label.textContent='Pending delivery: '+pending.file.name;
+    if(note){note.value=pending.note;note.disabled=true;}
+    if(button){button.textContent=pending.busy?'Delivery in progress…':'Retry Final Delivery →';}
+  }
 }
 
 function fEarnings() {
