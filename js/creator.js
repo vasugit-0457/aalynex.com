@@ -304,6 +304,26 @@ function toggleRemoveAtt(pid, attId) {
 
 // Keep confirmed server changes and pending drafts separate during a partial save.
 const axPendingProjectEdits = new Set();
+
+// Whole rupees match the database integer column; reject truncation and overflow.
+function axParseProjectBudget(value) {
+  const raw = String(value ?? '').trim();
+  if (!/^\d+$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n >= 1 && n <= 2147483647 ? n : null;
+}
+function axProjectToday(now = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
+  const part = name => parts.find(p => p.type === name).value;
+  return part('year') + '-' + part('month') + '-' + part('day');
+}
+function axValidProjectDeadline(value, previous = null, today = axProjectToday()) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000-')) return false;
+  const date = new Date(value + 'T00:00:00Z');
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0,10) !== value) return false;
+  return value === previous || value >= today;
+}
+
 // Retain only confirmed upload keys for the same in-memory draft/account/project.
 // Never delete an S3 object after an ambiguous database result.
 const axEditUploadedKeys = new WeakMap();
@@ -346,8 +366,10 @@ async function saveProjectEdit(pid) {
   }
   const title    = (document.getElementById('ed-title').value || '').trim();
   const desc     = (document.getElementById('ed-desc').value || '').trim();
-  const budget   = parseInt(document.getElementById('ed-budget').value) || p.budget;
-  const deadline = document.getElementById('ed-deadline').value || p.deadline;
+  const budget = axParseProjectBudget(document.getElementById('ed-budget').value);
+  const deadline = document.getElementById('ed-deadline').value;
+  if (budget === null) { showToast('Enter a positive whole-rupee budget.', 'err', ''); return; }
+  if (!axValidProjectDeadline(deadline, p.deadline)) { showToast('Choose a valid deadline, today or later.', 'err', ''); return; }
   if (!title) { showToast('Title khaali nahi ho sakta', 'err', ''); return; }
 
   const btn = document.getElementById('ed-save-btn');
@@ -689,7 +711,7 @@ async function wfContent() {
 
   if (wfStep === 2) return `
     <h3>Set Deadline &amp; Priority</h3>
-    <div class="fg"><label>Deadline Date *</label><input type="date" id="wf-deadline" value="${escapeHtml(newProjectDraft.deadline || '')}" min="${escapeHtml(new Date().toISOString().split('T')[0])}"/></div>
+    <div class="fg"><label>Deadline Date *</label><input type="date" id="wf-deadline" value="${escapeHtml(newProjectDraft.deadline || '')}" min="${escapeHtml(axProjectToday())}"/></div>
     <div class="fg"><label>Priority Level</label>
       <select id="wf-priority">
         <option ${escapeHtml(newProjectDraft.priority === 'Normal' ? 'selected' : '')}>Normal</option>
@@ -989,10 +1011,11 @@ function wfN() {
     const b = document.getElementById('wf-budget')?.value;
     const desc = document.getElementById('wf-desc')?.value || '';
     if (!t) { showToast('Please enter a project title', 'err', ''); return; }
-    if (!b || b < 1) { showToast('Please enter a valid budget', 'err', ''); return; }
+    const amount = axParseProjectBudget(b);
+    if (amount === null) { showToast('Enter a positive whole-rupee budget.', 'err', ''); return; }
 
     newProjectDraft.title = t;
-    newProjectDraft.budget = parseInt(b);
+    newProjectDraft.budget = amount;
     newProjectDraft.desc = desc;
   }
 
@@ -1001,7 +1024,7 @@ function wfN() {
   if (wfStep === 2) {
     const deadlineVal = document.getElementById('wf-deadline')?.value;
     const priorityVal = document.getElementById('wf-priority')?.value || 'Normal';
-    if (!deadlineVal) { showToast('Please select a deadline', 'err', ''); return; }
+    if (!axValidProjectDeadline(deadlineVal)) { showToast('Choose a valid deadline, today or later.', 'err', ''); return; }
 
     newProjectDraft.deadline = deadlineVal;
     newProjectDraft.priority = priorityVal;
@@ -1010,6 +1033,7 @@ function wfN() {
   // Upload Step (3) -> Just moves forward.
 
   if (wfStep === 4) { // Choose Editors Step
+    if (axParseProjectBudget(newProjectDraft.budget) === null || !axValidProjectDeadline(newProjectDraft.deadline)) { showToast('Check the budget and deadline before posting.', 'err', ''); return; }
     const postingToMarket = axProjectAudience === 'market';
     if (postingToMarket && !supaClient) {
       showToast('Connect to Aalynex to publish to Open Market.', 'err', '');
@@ -1656,7 +1680,7 @@ function openSendRequestModal(freelancerId, freelancerName) {
       <select id="dr-content">${['YouTube Long-form', 'Instagram Reel', 'YouTube Shorts', 'LinkedIn Video', 'Brand Video', 'Documentary', 'Podcast Edit'].map(t => `<option>${escapeHtml(t)}</option>`).join('')}</select>
     </div>
     <div class="fg"><label>Budget (₹)</label><input id="dr-budget" type="number" min="1" placeholder="200"/></div>
-    <div class="fg"><label>Deadline</label><input id="dr-deadline" type="date" min="${escapeHtml(new Date().toISOString().split('T')[0])}"/></div>`;
+    <div class="fg"><label>Deadline</label><input id="dr-deadline" type="date" min="${escapeHtml(axProjectToday())}"/></div>`;
 
   showModal(`Send Request to ${freelancerName}`, bodyHtml, submitDirectRequest);
   document.getElementById('modal-confirm').textContent = 'Send Request';
@@ -1666,11 +1690,12 @@ async function submitDirectRequest() {
   const title = document.getElementById('dr-title')?.value?.trim();
   const desc = document.getElementById('dr-desc')?.value?.trim() || '';
   const contentType = document.getElementById('dr-content')?.value || '';
-  const budget = parseInt(document.getElementById('dr-budget')?.value || '0');
+  const budget = axParseProjectBudget(document.getElementById('dr-budget')?.value);
   const deadline = document.getElementById('dr-deadline')?.value || '';
 
   if (!title) { showToast('Please enter a project title', 'err', ''); return; }
-  if (!budget || budget < 1) { showToast('Please enter a valid budget', 'err', ''); return; }
+  if (budget === null) { showToast('Enter a positive whole-rupee budget.', 'err', ''); return; }
+  if (!axValidProjectDeadline(deadline)) { showToast('Choose a valid deadline, today or later.', 'err', ''); return; }
   if (!_directReqFreelancerId) { showToast('No freelancer selected', 'err', ''); return; }
 
   const newP = {
