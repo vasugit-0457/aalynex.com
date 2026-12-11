@@ -7,7 +7,7 @@
   link.href='/css/ax-delivery-v88.css?v=aalynex-v95';
   document.head.appendChild(link);
 })();
-// Text-message outbox only. Attachment path below remains the legacy flow.
+// Text and ordinary chat-video outbox. Protected delivery attachments retain their existing flow.
 // Session-memory only: reload/logout clears retry state; no hidden localStorage queue.
 const axChatOutbox=new Map();
 const axChatUUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -22,21 +22,21 @@ function axChatPrune() {
  }
 }
 function axChatSameRow(e,r) {
- return !!r&&r.id===e.id&&r.sender_id===e.myId&&r.receiver_id===e.otherId&&r.conversation_id===e.conversationId&&r.text===e.text&&!r.file_url&&
+ return !!r&&r.id===e.id&&r.sender_id===e.myId&&r.receiver_id===e.otherId&&r.conversation_id===e.conversationId&&r.text===e.text&&(r.file_url||null)===(e.fileUrl||null)&&
    String(r.reply_to_message_id||'')===String(e.replyToMessageId||'');
 }
 function axChatObserveRow(row) {
  axChatPrune();const e=axChatOutbox.get(row?.id);
- if(!e||!e.owner.owns()||!axChatSameRow(e,row))return false;
+ if(!e||e.status==='uploading'||!e.owner.owns()||!axChatSameRow(e,row))return false;
  e.status='sent';e.time=Date.parse(row.created_at)||e.time;e.serverRow=row;
  return true;
 }
 function axChatMergeMessages(messages,myId) {
  axChatPrune();const list=Array.isArray(messages)?messages.slice():[];
  for(const e of axChatOutbox.values()){
-  if(e.myId!==myId||e.otherId!==currentChatUserId||!e.owner.owns())continue;
+  if(e.status==='uploading'||e.myId!==myId||e.otherId!==currentChatUserId||!e.owner.owns())continue;
   const index=list.findIndex(m=>m.id===e.id);
-  const local={id:e.id,from:e.myId,text:e.text,file_url:null,time:e.time,replyToMessageId:e.replyToMessageId||null,_deliveryStatus:e.status};
+  const local={id:e.id,from:e.myId,text:e.text,file_url:e.fileUrl||null,time:e.time,replyToMessageId:e.replyToMessageId||null,_deliveryStatus:e.status};
   if(index<0)list.push(local);else list[index]={...list[index],_deliveryStatus:e.status};
  }
  return list.sort((a,b)=>a.time-b.time||String(a.id).localeCompare(String(b.id)));
@@ -98,7 +98,7 @@ function axChatConfirm(e,row) {
  // Save only server-confirmed rows. Keep recent session receipts in memory so
  // a sync snapshot taken before this insert cannot erase a just-sent bubble.
  const all=DB.messages(),arr=all[e.key]||[];
- const message={id:e.id,from:e.myId,text:e.text,file_url:null,time:e.time,replyToMessageId:e.replyToMessageId||null};
+ const message={id:e.id,from:e.myId,text:e.text,file_url:e.fileUrl||null,time:e.time,replyToMessageId:e.replyToMessageId||null};
  const old=arr.findIndex(m=>m.id===e.id);if(old<0)arr.push(message);else arr[old]=message;
  all[e.key]=arr;DB.saveMessages(all);renderedMessageIds.add(e.id);axChatPaint(e);
 }
@@ -112,7 +112,7 @@ async function axChatAttempt(e) {
   let row=await axChatLookup(e);
   if(!row){
    await axChatSession(e);
-   const result=await axChatWait(e,supaClient.from('messages').insert({id:e.id,conversation_id:e.conversationId,sender_id:e.myId,receiver_id:e.otherId,text:e.text,file_url:null,
+   const result=await axChatWait(e,supaClient.from('messages').insert({id:e.id,conversation_id:e.conversationId,sender_id:e.myId,receiver_id:e.otherId,text:e.text,file_url:e.fileUrl||null,
     ...(e.replyToMessageId?{reply_to_message_id:e.replyToMessageId}:{})}).select('*').single());
    if(result.error){
     if(result.error.code!=='23505')throw result.error;
@@ -137,8 +137,8 @@ async function retryChatMessage(id) {
  return axChatAttempt(e);
 }
 async function sendMsg(myId,otherId,overrideFileUrl=null,overrideFileName=null,overrideText=null) {
- // Preserve old attachment behavior: this focused patch does not claim to fix
- // delivery/payment/storage authorization or attachment acknowledgement paths.
+ // Preserve protected preview/final delivery behavior. Ordinary chat uploads
+ // enter the confirmed-message outbox directly via handleChatUpload.
  if(overrideFileUrl)return axLegacyAttachmentSendMsg(myId,otherId,overrideFileUrl,overrideFileName,overrideText);
  axChatPrune();let owner;
  try{owner=axChatOwner(myId);}catch{return {ok:false,cancelled:true};}
@@ -644,42 +644,82 @@ function renderMsgs(msgs, myId) {
   }).join('');
 }
 
+// Reserve one outbox slot before upload; keep a confirmed object key on message
+// failure so Retry sends the same UUID/key without another S3 PUT.
 async function handleChatUpload(input, myId, otherId) {
-  if (!input.files || !input.files.length) return;
-  const file = input.files[0];
-  const MAX_SIZE = 10 * 1024 * 1024 * 1024; // 10GB limit
-  if (file.size > MAX_SIZE) { showToast('File too large. Maximum size is 10 GB.', 'err'); return; }
-
-  showToast('Uploading video attachment...', 'info');
-
-  let fileUrl = null;
-  try {
-    if (supaClient) {
-      const projects = DB.projects().filter(x => x.status !== 'open' &&
-        ((String(x.creatorId) === String(myId) && String(x.freelancerId) === String(otherId)) ||
-         (String(x.creatorId) === String(otherId) && String(x.freelancerId) === String(myId))));
-      if (projects.length !== 1) throw Error('Multiple projects in this chat. Please attach using the exact project files screen to avoid linking it to the wrong job.');
-      if (file.size > 5*1024*1024*1024) throw Error('Single-file chat upload limit is 5 GB.');
-      const mime = file.type || 'application/octet-stream';
-      const response = await supaClient.functions.invoke('project-media-v2', {
-        body: {action:'upload',kind:'chat',projectId:projects[0].id,fileName:file.name,fileType:mime,size:file.size}
-      });
-      if (response.error || !response.data?.uploadUrl || !response.data?.key) throw Error('Could not authorize project-scoped chat upload.');
-      const upload = await fetch(response.data.uploadUrl, {method:'PUT',body:file,headers:{'Content-Type':mime}});
-      if (!upload.ok) throw Error('S3 upload failed.');
-      fileUrl = response.data.key;
-    }
-
-    await sendMsg(myId, otherId, fileUrl, file.name);
-
-    // Ordinary chat attachments never mark final delivery.
-
-    showToast('Video sent successfully!', 'ok');
-  } catch (e) {
-    console.error('[Chat] upload failed:', e);
-    showToast('Upload failed: ' + (e && e.message ? e.message : e), 'err');
-  }
+  const file = input.files?.[0];
+  if (!file) return;
   input.value = '';
+  axChatPrune();
+  let owner;
+  try { owner = axChatOwner(myId); } catch (_) { return; }
+  if (!supaClient || !axChatUUID.test(otherId||'') || myId === otherId || currentChatUserId !== otherId) {
+    showToast('Sign in and open the intended chat before uploading.', 'err'); return;
+  }
+  if (!Number.isFinite(file.size) || file.size <= 0 || file.size > 5*1024*1024*1024) {
+    showToast('Choose a non-empty video up to 5 GB.', 'err'); return;
+  }
+  const fingerprint = JSON.stringify([file.name,file.size,file.type,file.lastModified]);
+  for (const pending of axChatOutbox.values()) {
+    if (!pending.owner.owns() || pending.otherId !== otherId || !pending.uploadFingerprint) continue;
+    if (pending.status === 'uploading') {
+      showToast('A video upload is already in progress in this chat.', 'info'); return;
+    }
+    if (pending.uploadFingerprint === fingerprint && ['sending','failed','blocked'].includes(pending.status)) {
+      showToast('This video has an unconfirmed message. Use Retry in chat, or contact support if blocked.', 'err'); return;
+    }
+  }
+  const projects = DB.projects().filter(x => x.status !== 'open' &&
+    ((String(x.creatorId) === String(myId) && String(x.freelancerId) === String(otherId)) ||
+     (String(x.creatorId) === String(otherId) && String(x.freelancerId) === String(myId))));
+  if (projects.length !== 1) {
+    showToast('Select the exact project files screen when this chat does not have one unique project.', 'err'); return;
+  }
+  if (axChatOutbox.size >= 200) {
+    for (const [id,e] of axChatOutbox) if (e.status === 'sent' && !e.inFlight) { axChatOutbox.delete(id); break; }
+  }
+  if (axChatOutbox.size >= 200) {
+    showToast('Too many unconfirmed messages. Retry existing messages first.', 'err'); return;
+  }
+  const id = crypto.randomUUID();
+  const e = {id,myId,otherId,text:'Video: '+file.name,owner,key:[myId,otherId].sort().join('_'),
+    time:Date.now(),status:'uploading',conversationId:null,inFlight:false,replyToMessageId:null,uploadFingerprint:fingerprint};
+  axChatOutbox.set(id,e);
+  try {
+    await axChatSession(e);
+    const mime = file.type || 'application/octet-stream';
+    const projectId = projects[0].id;
+    showToast('Uploading video attachment...', 'info');
+    const response = await axChatWait(e,supaClient.functions.invoke('project-media-v2', {
+      body:{action:'upload',kind:'chat',projectId,fileName:file.name,fileType:mime,size:file.size}
+    }));
+    const fileKey = response.data?.key;
+    const scope = typeof fileKey === 'string' && fileKey.match(/\/projects\/([A-Za-z0-9_-]+)\/chat\//);
+    if (response.error || !response.data?.uploadUrl || !scope || scope[1] !== String(projectId)) {
+      throw Error('Could not authorize project-scoped chat upload.');
+    }
+    await axChatSession(e);
+    // Do not use the message ACK timeout for potentially large video PUTs.
+    const controller = new AbortController(); e.controller = controller;
+    try {
+      const upload = await fetch(response.data.uploadUrl,{method:'PUT',body:file,headers:{'Content-Type':mime},signal:controller.signal});
+      if (!upload.ok) throw Error('S3 upload failed.');
+    } finally { if (e.controller === controller) e.controller = null; }
+    if (!owner.owns() || e.cancelled) return;
+    e.fileUrl = fileKey; e.status = 'sending'; e.time = Date.now();
+    const result = await axChatAttempt(e);
+    if (owner.owns() && currentChatUserId === otherId && result?.ok === true) {
+      showToast('Video sent successfully!', 'ok');
+    }
+  } catch (error) {
+    if (owner.owns() && currentChatUserId === otherId) {
+      showToast('Upload not confirmed: '+(error?.message||'Try again.'), 'err');
+    }
+  } finally {
+    // Unconfirmed PUTs cannot safely be reused. Never delete storage objects
+    // based on a client-side timeout or an uncertain database response.
+    if (!e.fileUrl || !owner.owns() || e.cancelled) axChatOutbox.delete(id);
+  }
 }
 
 /* ── REVISION & APPROVE ACTIONS ── */
