@@ -304,6 +304,40 @@ function toggleRemoveAtt(pid, attId) {
 
 // Keep confirmed server changes and pending drafts separate during a partial save.
 const axPendingProjectEdits = new Set();
+// Retain only confirmed upload keys for the same in-memory draft/account/project.
+// Never delete an S3 object after an ambiguous database result.
+const axEditUploadedKeys = new WeakMap();
+async function axSaveEditAttachment(f, pid, account, epoch, editing) {
+  const fields = 'id,project_id,file_name,file_url,file_type,file_size,duration';
+  let pending = axEditUploadedKeys.get(f);
+  const matches = pending && pending.pid === pid && pending.account === account && pending.epoch === epoch;
+  if (!matches) {
+    const key = await s3Upload(f.file, 'projects');
+    if (!editing()) return null;
+    if (typeof key !== 'string' || !key) throw Error('File upload not confirmed.');
+    pending = { pid, account, epoch, key };
+    axEditUploadedKeys.set(f, pending);
+  } else {
+    // A prior INSERT may have committed even when its response was lost.
+    const { data: existing, error } = await supaClient.from('project_attachments')
+      .select(fields).eq('project_id', pid).eq('creator_id', account)
+      .eq('file_url', pending.key).maybeSingle();
+    if (!editing()) return null;
+    if (error) throw error;
+    if (existing) {
+      if (existing.id == null || existing.project_id !== pid || existing.file_url !== pending.key) throw Error('Attachment recovery not confirmed.');
+      return existing;
+    }
+  }
+  if (!editing()) return null;
+  const { data: row, error } = await supaClient.from('project_attachments').insert({
+    project_id: pid, creator_id: account, file_name: f.name, file_url: pending.key,
+    file_type: f.type, file_size: f.size, duration: f.duration
+  }).select(fields).single();
+  if (error) throw error;
+  if (row?.id == null || row.project_id !== pid || row.file_url !== pending.key) throw Error('Attachment save not confirmed.');
+  return row;
+}
 async function saveProjectEdit(pid) {
   const p = DB.projects().find(x => x.id === pid);
   if (!p) return;
@@ -347,24 +381,16 @@ async function saveProjectEdit(pid) {
     for (const f of filesToAdd) {
       if (!editing()) return;
       if (!newProjectFiles.includes(f)) continue;
-      phase = 'File upload (' + f.name + ')';
-      const key = await s3Upload(f.file, 'projects');
-      if (!editing()) return;
-      if (typeof key !== 'string' || !key) throw Error('File upload not confirmed.');
-      phase = 'Attachment save (' + f.name + ')';
-      const { data: row, error } = await supaClient.from('project_attachments').insert({
-        project_id: pid, creator_id: account,
-        file_name: f.name, file_url: key, file_type: f.type, file_size: f.size, duration: f.duration
-      }).select('id,project_id,file_name,file_url,file_type,file_size,duration').single();
-      if (!current()) return;
-      if (error) throw error;
-      if (row?.id == null || row.project_id !== pid || row.file_url !== key) throw Error('Attachment save not confirmed.');
+      phase = 'Attachment upload/save (' + f.name + ')';
+      const row = await axSaveEditAttachment(f, pid, account, epoch, editing);
+      if (!current() || !row) return;
       const mapped = { id: row.id, projectId: row.project_id, name: row.file_name,
         file_url: row.file_url, type: row.file_type, size: row.file_size, duration: row.duration };
       DB.saveAttachments([...(DB.attachments() || []).filter(x => String(x.id) !== String(row.id)), mapped]);
       if (!editing()) return;
       // Do not submit already-confirmed files again on retry.
       newProjectFiles = newProjectFiles.filter(x => x !== f);
+      axEditUploadedKeys.delete(f);
       renderFileListPreview();
       renderEditExistingFiles(pid);
     }
