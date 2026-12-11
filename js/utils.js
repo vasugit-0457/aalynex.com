@@ -2,12 +2,57 @@
 
 /* Restricted profile reads: never request private phone from broad profile listings.
    Own phone is obtained through an authenticated, user-scoped Supabase RPC. */
-const AX_PROFILE_PUBLIC_FIELDS = 'id,name,role,profession,platform,avatar,created_at,skills,portfolio_links,resume_url,photo_url,experience,specialization,min_price_longform,min_price_reel';
+const AX_PROFILE_PUBLIC_FIELDS = 'id,name,role,profession,platform,avatar,created_at,skills,portfolio_links,resume_url,resume_shared_with_creators,photo_url,experience,specialization,min_price_longform,min_price_reel';
 async function axGetOwnPhone() {
   if (!supaClient) return '';
   const { data, error } = await supaClient.rpc('ax_my_profile_phone');
   if (error) throw error;
   return typeof data === 'string' ? data : '';
+}
+
+// Resume locators are never used as direct navigation URLs.
+function axResumeObjectPath(value, ownerId) {
+  if (typeof value !== 'string' || !/^[0-9a-f-]{36}$/i.test(String(ownerId))) return null;
+  let path = value;
+  if (/^https?:/i.test(value)) {
+    try {
+      const url = new URL(value);
+      const prefix = '/storage/v1/object/public/resumes/';
+      if (url.origin !== new URL(SUPABASE_URL).origin || !url.pathname.startsWith(prefix) || url.search || url.hash) return null;
+      path = url.pathname.slice(prefix.length);
+    } catch (_) { return null; }
+  }
+  const parts = path.split('/');
+  return parts.length === 2 && parts[0] === String(ownerId) &&
+    /^[A-Za-z0-9_-]+\.pdf$/.test(parts[1]) ? path : null;
+}
+async function axOpenResume(ownerId) {
+  if (!supaClient || !CU?.id) return;
+  const account = CU.id, epoch = window._accountSessionEpoch || 0;
+  const current = () => CU?.id === account && (window._accountSessionEpoch || 0) === epoch;
+  const tab = window.open('about:blank', '_blank');
+  if (!tab) { showToast('Allow pop-ups to view the resume.', 'err', ''); return; }
+  tab.opener = null;
+  try {
+    const { data: auth, error: authError } = await supaClient.auth.getSession();
+    if (authError || auth?.session?.user?.id !== account || !current()) throw Error('Sign in required');
+    const { data: profile, error } = await supaClient.from('profiles')
+      .select('id,role,resume_url,resume_shared_with_creators').eq('id', ownerId).single();
+    if (error || !profile || profile.id !== ownerId || !current()) throw Error('Resume unavailable');
+    if (account !== ownerId && (CU.role !== 'creator' || profile.role !== 'freelancer' || profile.resume_shared_with_creators !== true)) throw Error('Resume not shared');
+    const path = axResumeObjectPath(profile.resume_url, ownerId);
+    if (!path) throw Error('Resume unavailable');
+    const { data, error: signError } = await supaClient.storage.from('resumes').createSignedUrl(path, 60);
+    if (signError || !data?.signedUrl || !current()) throw Error('Resume access denied');
+    const { data: latest, error: latestError } = await supaClient.auth.getSession();
+    if (latestError || latest?.session?.user?.id !== account || !current()) throw Error('Account changed');
+    const url = new URL(data.signedUrl);
+    if (url.origin !== new URL(SUPABASE_URL).origin || !url.pathname.startsWith('/storage/v1/object/sign/resumes/')) throw Error('Invalid resume link');
+    tab.location.replace(url.href);
+  } catch (_) {
+    tab.close();
+    if (current()) showToast('Resume unavailable or not shared. Please try again.', 'err', '');
+  }
 }
 
 // Public freelancer leaderboard metrics, never derived from other clients' private project rows.
@@ -284,7 +329,7 @@ function appEvent(action, args, options) {
     'saveRating', 'cBrowseSort', 'requestManagedEditor', 'fViewProject', 'acceptProject',
     'viewProject', 'fViewOngoing', 'fViewNegotiate', 'fViewUpload', 'onFinalFileSelect',
     'uploadFinalVideo', 'fViewEarning', 'editExperience', 'deleteExperience', 'removeSkill',
-    'addSkill', 'removeDraftFile', 'nativeShare', 'copyProfileLink',
+    'addSkill', 'removeDraftFile', 'nativeShare', 'copyProfileLink', 'axOpenResume', 'axSaveResumeSharing',
     'fOpenChatWith', 'setThumbPalette', 'openThumbInCanva', 'downloadThumb', 'editThumb', 'cycleThumbTemplate'
   ]);
 
