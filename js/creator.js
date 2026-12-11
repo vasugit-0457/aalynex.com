@@ -302,9 +302,14 @@ function toggleRemoveAtt(pid, attId) {
   renderEditExistingFiles(pid);
 }
 
+// Keep confirmed server changes and pending drafts separate during a partial save.
+const axPendingProjectEdits = new Set();
 async function saveProjectEdit(pid) {
   const p = DB.projects().find(x => x.id === pid);
   if (!p) return;
+  if (!supaClient || !CU?.id || CU.role !== 'creator' || p.creatorId !== CU.id) {
+    showToast('Sign in as the project owner to save changes.', 'err', ''); return;
+  }
   const title    = (document.getElementById('ed-title').value || '').trim();
   const desc     = (document.getElementById('ed-desc').value || '').trim();
   const budget   = parseInt(document.getElementById('ed-budget').value) || p.budget;
@@ -312,41 +317,84 @@ async function saveProjectEdit(pid) {
   if (!title) { showToast('Title khaali nahi ho sakta', 'err', ''); return; }
 
   const btn = document.getElementById('ed-save-btn');
-  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
-
-  const removeIds  = (window._editRemoveAtts || []).slice();
+  if (!btn || btn.disabled) return;
+  const account = CU.id, epoch = window._accountSessionEpoch || 0;
+  const current = () => CU?.id === account && (window._accountSessionEpoch || 0) === epoch;
+  const editing = () => current() && document.getElementById('ed-save-btn') === btn;
+  const pendingKey = JSON.stringify([account, epoch, pid]);
+  if (axPendingProjectEdits.has(pendingKey)) return;
+  axPendingProjectEdits.add(pendingKey);
+  const removeIds = [...new Set((window._editRemoveAtts || []).map(String))];
   const filesToAdd = [...newProjectFiles];
+  let detailsSaved = false, phase = 'Project update';
+  btn.disabled = true; btn.textContent = 'Saving…';
+  try {
+    const { data: auth, error: authError } = await supaClient.auth.getSession();
+    if (!editing()) return;
+    if (authError || auth?.session?.user?.id !== account) throw Error('Sign in again to save changes.');
+    const { data: updated, error: upErr } = await supaClient.from('projects')
+      .update({ title, description: desc, budget, deadline })
+      .eq('id', pid).eq('creator_id', account).select('id,title,description,budget,deadline').maybeSingle();
+    if (!current()) return;
+    if (upErr) throw upErr;
+    if (updated?.id !== pid) throw Error('Project update not confirmed. Refresh and check your access.');
+    detailsSaved = true;
+    DB.saveProjects(DB.projects().map(x => x.id === pid ? {
+      ...x, title: updated.title, description: updated.description, budget: updated.budget, deadline: updated.deadline
+    } : x));
 
-  if (supaClient) {
-    const { error: upErr } = await supaClient.from('projects')
-      .update({ title, description: desc, budget, deadline }).eq('id', pid);
-    if (upErr) { showToast('Update failed: ' + upErr.message, 'err', ''); if (btn) { btn.disabled = false; btn.textContent = 'Save Changes'; } return; }
+    // Save replacements first so failed uploads never remove the existing files.
+    for (const f of filesToAdd) {
+      if (!editing()) return;
+      phase = 'File upload (' + f.name + ')';
+      const key = await s3Upload(f.file, 'projects');
+      if (!editing()) return;
+      if (typeof key !== 'string' || !key) throw Error('File upload not confirmed.');
+      phase = 'Attachment save (' + f.name + ')';
+      const { data: row, error } = await supaClient.from('project_attachments').insert({
+        project_id: pid, creator_id: account,
+        file_name: f.name, file_url: key, file_type: f.type, file_size: f.size, duration: f.duration
+      }).select('id,project_id,file_name,file_url,file_type,file_size,duration').single();
+      if (!current()) return;
+      if (error) throw error;
+      if (row?.id == null || row.project_id !== pid || row.file_url !== key) throw Error('Attachment save not confirmed.');
+      const mapped = { id: row.id, projectId: row.project_id, name: row.file_name,
+        file_url: row.file_url, type: row.file_type, size: row.file_size, duration: row.duration };
+      DB.saveAttachments([...(DB.attachments() || []).filter(x => String(x.id) !== String(row.id)), mapped]);
+      if (!editing()) return;
+      // Do not submit already-confirmed files again on retry.
+      newProjectFiles = newProjectFiles.filter(x => x !== f);
+      renderFileListPreview();
+      renderEditExistingFiles(pid);
+    }
 
     for (const attId of removeIds) {
-      await supaClient.from('project_attachments').delete().eq('id', attId);
+      if (!editing()) return;
+      phase = 'Attachment removal';
+      const { data: removed, error } = await supaClient.from('project_attachments').delete()
+        .eq('id', attId).eq('project_id', pid).eq('creator_id', account).select('id').maybeSingle();
+      if (!current()) return;
+      if (error) throw error;
+      if (removed?.id == null || String(removed.id) !== attId) throw Error('Removal not confirmed. Refresh to check the current files.');
+      DB.saveAttachments((DB.attachments() || []).filter(x => !(x.projectId === pid && String(x.id) === attId)));
+      if (!editing()) return;
+      window._editRemoveAtts = (window._editRemoveAtts || []).filter(x => String(x) !== attId);
+      renderEditExistingFiles(pid);
     }
 
-    for (const f of filesToAdd) {
-      try {
-        const key = await s3Upload(f.file, 'projects');
-        await supaClient.from('project_attachments').insert({
-          project_id: pid, creator_id: CU.id,
-          file_name: f.name, file_url: key, file_type: f.type, file_size: f.size, duration: f.duration
-        });
-      } catch (e) { showToast('File upload failed: ' + f.name, 'err', ''); }
+    if (!editing()) return;
+    if (newProjectFiles.length || (window._editRemoveAtts || []).length) {
+      showToast('Saved confirmed changes. Other changes are still pending; save again.', 'info', ''); return;
     }
+    showToast('Project updated!', 'ok', '✅');
+    manageProject(pid);
+  } catch (e) {
+    if (editing()) showToast((detailsSaved ? 'Project details saved. ' : '') + phase + ' failed: ' +
+      (e?.message || 'Try again.') + (detailsSaved ? ' Confirmed changes are kept; check remaining files before retrying.' : ''), 'err', '');
+  } finally {
+    axPendingProjectEdits.delete(pendingKey);
+    if (editing()) { btn.disabled = false; btn.textContent = 'Save Changes'; }
   }
-
-  const projs = DB.projects().map(x => x.id === pid ? { ...x, title, description: desc, budget, deadline } : x);
-  DB.saveProjects(projs);
-  const keptAtts = (DB.attachments() || []).filter(a => !(a.projectId === pid && removeIds.map(String).includes(String(a.id))));
-  const localNew = filesToAdd.map(f => ({ id: uid(), projectId: pid, name: f.name, type: f.type, size: f.size, duration: f.duration }));
-  DB.saveAttachments([...keptAtts, ...localNew]);
-
-  newProjectFiles = [];
-  window._editRemoveAtts = [];
-  showToast('Project updated!', 'ok', '✅');
-  manageProject(pid);
 }
 function cHome() {
   const projs  = DB.projects().filter(p => p.creatorId === CU.id);
