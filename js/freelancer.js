@@ -485,7 +485,7 @@ function fViewNegotiate(id) {
 
 function sendCounter(id) {
   const price = document.getElementById('neg-price-' + id)?.value, date = document.getElementById('neg-date-' + id)?.value;
-  if (!price || !date) { showToast('Fill in all fields', 'err', ''); return; }
+  if (axParseProjectBudget(price) === null || !axValidProjectDeadline(date)) { showToast('Enter a positive whole-rupee budget and a valid deadline, today or later.', 'err', ''); return; }
 
   const proj = DB.projects().find(x => x.id === id);
   if (proj) {
@@ -497,25 +497,40 @@ function sendCounter(id) {
 }
 
 async function acceptNegotiation(btn, projectId, newPrice, newDate, otherId) {
-  btn.disabled = true;
-  btn.innerText = "Processing...";
-  if (btn.nextElementSibling) btn.nextElementSibling.style.display = 'none';
-
-  const projs = DB.projects(), p = projs.find(x => x.id === projectId);
-  if (p) {
-    p.budget = parseInt(newPrice);
-    p.deadline = newDate;
-    DB.saveProjects(projs);
+  const budget = axParseProjectBudget(newPrice);
+  if (budget === null || !axValidProjectDeadline(newDate)) {
+    showToast('This offer has an invalid budget or expired deadline. Request a revised offer.', 'err', ''); return;
   }
-
-  if (supaClient) {
-    await supaClient.from('projects').update({ budget: parseInt(newPrice), deadline: newDate }).eq('id', projectId);
+  const p = DB.projects().find(x => x.id === projectId);
+  if (!supaClient || !CU?.id || !p || (p.creatorId !== CU.id && p.freelancerId !== CU.id) || btn.disabled) return;
+  const account = CU.id, epoch = window._accountSessionEpoch || 0;
+  const current = () => CU?.id === account && (window._accountSessionEpoch || 0) === epoch;
+  const sibling = btn.nextElementSibling, previousDisplay = sibling?.style.display;
+  const original = btn.innerText;
+  btn.disabled = true; btn.innerText = 'Processing...';
+  if (sibling) sibling.style.display = 'none';
+  let saved = false;
+  try {
+    const { data: auth, error: authError } = await supaClient.auth.getSession();
+    if (!current()) return;
+    if (authError || auth?.session?.user?.id !== account) throw Error('Sign in again.');
+    const { data, error } = await supaClient.from('projects').update({ budget, deadline: newDate })
+      .eq('id', projectId).select('id,budget,deadline').maybeSingle();
+    if (!current()) return;
+    if (error) throw error;
+    if (data?.id !== projectId || data.budget !== budget || data.deadline !== newDate) throw Error('Project update not confirmed.');
+    saved = true;
+    DB.saveProjects(DB.projects().map(x => x.id === projectId ? { ...x, budget: data.budget, deadline: data.deadline } : x));
+    try { await sendMsg(account, otherId, null, null, `✅ Offer Accepted! New budget: ₹${fmt(budget)} by ${fmtDate(newDate)}.`); }
+    catch (_) { if (current()) showToast('Terms saved, but acceptance message could not be sent.', 'err', ''); }
+    if (!current()) return;
+    showToast('Budget & deadline updated!', 'ok');
+    if (btn.parentElement) btn.parentElement.innerHTML = '<span style="font-size:0.8rem; color:var(--green); font-weight:600;">Offer Accepted</span>';
+  } catch (e) {
+    if (current()) showToast('Offer not accepted: ' + (e?.message || 'Try again.'), 'err', '');
+  } finally {
+    if (current() && !saved) { btn.disabled = false; btn.innerText = original; if (sibling) sibling.style.display = previousDisplay; }
   }
-
-  await sendMsg(CU.id, otherId, null, null, `✅ Offer Accepted! New budget: ₹${fmt(newPrice)} by ${fmtDate(newDate)}.`);
-  showToast('Budget & deadline updated!', 'ok');
-
-  btn.parentElement.innerHTML = `<span style="font-size:0.8rem; color:var(--green); font-weight:600;">Offer Accepted</span>`;
 }
 
 function rejectNegotiation(btn, projectId, otherId) {

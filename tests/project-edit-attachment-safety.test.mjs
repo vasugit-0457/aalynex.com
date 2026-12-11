@@ -6,12 +6,12 @@ if(start<0||end<0)throw Error('Missing project edit helper');
 const source=full.slice(start,end);
 
 function fixture(opts={}) {
-  let projects=[{id:'p1',creatorId:'owner',title:'old',budget:100,deadline:'2027-01-01'}];
+  let projects=[{id:'p1',creatorId:'owner',title:'old',budget:100,deadline:'2099-01-01'}];
   let attachments=[{id:1,projectId:'p1',name:'old1'},{id:2,projectId:'p1',name:'old2'},{id:3,projectId:'p2'}];
   const CU={id:'owner',role:'creator'}, window={_accountSessionEpoch:1,_editRemoveAtts:[...(opts.remove||[1,2])]};
   const files=(opts.files||[]).map(name=>({name,file:{name},type:'image',size:20,duration:null}));
   const state={calls:[],toasts:[],managed:0,uploaded:[],n:0};
-  const btn={disabled:false,textContent:'Save Changes'}, els={'ed-save-btn':btn,'ed-title':{value:'new'},'ed-desc':{value:'desc'},'ed-budget':{value:'150'},'ed-deadline':{value:'2027-02-01'}};
+  const btn={disabled:false,textContent:'Save Changes'}, els={'ed-save-btn':btn,'ed-title':{value:'new'},'ed-desc':{value:'desc'},'ed-budget':{value:'150'},'ed-deadline':{value:'2099-02-01'}};
   const DB={projects:()=>projects,attachments:()=>attachments,saveProjects:v=>projects=v,saveAttachments:v=>attachments=v};
   const client=opts.offline?null:{auth:{async getSession(){return {data:{session:{user:{id:opts.session||'owner'}}}}}},from(table){
     let op,payload,filters={};const q={update(v){op='update';payload=v;return q},insert(v){op='insert';payload=v;return q},delete(){op='delete';return q},eq(k,v){filters[k]=v;return q},select(){if(!op)op='lookup';return q},async maybeSingle(){return q.finish()},async single(){return q.finish()},async finish(){const call={table,op,payload,filters};state.calls.push(call);if(opts.respond){const result=await opts.respond(call,state,window,els);if(result!==undefined)return result;}if(op==='update')return {data:{id:'p1',...payload}};if(op==='insert')return {data:{id:10+state.n++,...payload}};if(op==='lookup')return {data:null};return {data:{id:Number(filters.id)}};}};return q;}};
