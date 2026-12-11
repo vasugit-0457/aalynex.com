@@ -196,7 +196,7 @@ test('existing secure payment/media and V2 read receipts remain',()=>{
 
 test('new scripts and CSS are cache-busted and reply controls focus-visible',()=>{
   assert.match(index,/js\/ax-chat-v2\.js\?v=aalynex-v2-reply-20261118/);
-  assert.match(index,/js\/chat\.js\?v=aalynex-payment-revision-20261211/);
+  assert.match(index,/js\/chat\.js\?v=aalynex-conditional-upload-20261211/);
   assert.match(index,/js\/sync\.js\?v=aalynex-v2-reply-20261118/);
   assert.match(css,/\.axv2-reply-composer/);
   assert.match(css,/\.axv2-message-quote/);
