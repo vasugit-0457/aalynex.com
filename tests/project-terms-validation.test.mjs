@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 const c=readFileSync(new URL('../js/creator.js',import.meta.url),'utf8');
 const f=readFileSync(new URL('../js/freelancer.js',import.meta.url),'utf8');
 const helpers=c.slice(c.indexOf('function axParseProjectBudget'),c.indexOf('// Retain only confirmed upload keys'));
-const negotiation=f.slice(f.indexOf('async function acceptNegotiation'),f.indexOf('function rejectNegotiation'));
+const negotiation=f.slice(f.indexOf('async function acceptNegotiation'),f.indexOf('async function rejectNegotiation'));
 
 const v=new Function(helpers+'\nreturn {axParseProjectBudget,axProjectToday,axValidProjectDeadline};')();
 const cases=[
