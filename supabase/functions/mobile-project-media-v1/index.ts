@@ -76,11 +76,21 @@ Deno.serve(async(req:Request)=>{
    const mime=String(input.mimeType||'');const size=Number(input.size);
    if(!allowedMime.test(mime)||!Number.isSafeInteger(size)||size<1||size>MAX_BYTES)
     return respond({error:'file_type_or_size_not_allowed',maxBytes:MAX_BYTES},400);
+   if(kind==='final'){
+    const {data:bound,error:be}=await admin.from('ax_project_order_intents').select('id')
+     .eq('project_id',projectId).not('ax_final_message_id','is',null).limit(1);
+    if(be||!Array.isArray(bound))return respond({error:'delivery_lock_lookup_failed'},503);
+    if(bound.length)return respond({error:'delivery_revision_locked'},403);
+   }
+   const writeOnce=input.writeOnce===true;
    const filename=safeName(input.fileName);
    const key=`users/${user.id}/projects/${projectId}/${kind}/${crypto.randomUUID()}-${filename}`;
    const s3=new S3Client({region:env('AWS_REGION'),credentials:{accessKeyId:env('AWS_ACCESS_KEY_ID'),secretAccessKey:env('AWS_SECRET_ACCESS_KEY')}});
-   const uploadUrl=await getSignedUrl(s3,new PutObjectCommand({Bucket:env('S3_BUCKET_NAME'),Key:key,ContentType:mime}),{expiresIn:90});
-   return respond({uploadUrl,key,contentType:mime,maxBytes:MAX_BYTES,expiresIn:90});
+   const uploadUrl=await getSignedUrl(s3,new PutObjectCommand({Bucket:env('S3_BUCKET_NAME'),Key:key,ContentType:mime,
+    ...(writeOnce?{IfNoneMatch:'*'}:{})}),{expiresIn:90,...(writeOnce?{signableHeaders:new Set(['if-none-match'])}:{})});
+   if(writeOnce&&!new URL(uploadUrl).searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('if-none-match'))
+    return respond({error:'upload_signing_unavailable'},503);
+   return respond({uploadUrl,key,contentType:mime,maxBytes:MAX_BYTES,expiresIn:90,...(writeOnce?{uploadHeaders:{'If-None-Match':'*'}}:{})});
   }
   if(action==='download'){
    const kind=input.kind;const fileKey=input.fileKey;

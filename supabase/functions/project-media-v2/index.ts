@@ -76,10 +76,21 @@ ensure(typeof b.projectId==='string'&&projectIdRe.test(b.projectId),'invalid_pro
  if(b.action==='upload'){
   const mime=String(b.mimeType||b.fileType||'');const kind=String(b.kind||'');const size=Number(b.size);
   const limit=authorizeUpload({project,userId:user.id,kind,mime,size});
+  if(kind==='preview'||kind==='final'){
+   const {data:bound,error:be}=await admin.from('ax_project_order_intents').select('id')
+    .eq('project_id',project.id).not('ax_final_message_id','is',null).limit(1);
+   if(be||!Array.isArray(bound))throw fail('delivery_lock_lookup_failed',503);
+   ensure(!bound.length,'delivery_revision_locked',403);
+  }
+  const writeOnce=b.writeOnce===true;
   const key='users/'+user.id+'/projects/'+project.id+'/'+kind+'/'+crypto.randomUUID()+'-'+safeFilename(b.fileName);
   let url:string;
   try {
-   url=await getSignedUrl(s3(),new PutObjectCommand({Bucket:env('S3_BUCKET_NAME'),Key:key,ContentType:mime}),{expiresIn:60});
+   url=await getSignedUrl(s3(),new PutObjectCommand({Bucket:env('S3_BUCKET_NAME'),Key:key,ContentType:mime,
+    ...(writeOnce?{IfNoneMatch:'*'}:{})}),{expiresIn:60,...(writeOnce?{signableHeaders:new Set(['if-none-match'])}:{})});
+   // Fail closed if the SDK failed to include the conditional header in the signature.
+   if(writeOnce&&!new URL(url).searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('if-none-match'))
+    throw Error('Conditional upload header not signed');
   } catch(e) {
    console.error('PMV2_UPLOAD_SIGN_ERROR',JSON.stringify({
     type:e instanceof Error?e.name:'unknown',regionConfigured:!!Deno.env.get('AWS_REGION'),
@@ -89,7 +100,7 @@ ensure(typeof b.projectId==='string'&&projectIdRe.test(b.projectId),'invalid_pro
    }));
    throw fail('upload_signing_unavailable',503);
   }
-  return answer({key,uploadUrl:url,expiresIn:60,maxBytes:limit,contentType:mime});
+  return answer({key,uploadUrl:url,expiresIn:60,maxBytes:limit,contentType:mime,...(writeOnce?{uploadHeaders:{'If-None-Match':'*'}}:{})});
  }
  if(b.action==='download'){
   ensure(typeof b.fileKey==='string','invalid_file_key',400);
@@ -133,7 +144,7 @@ ensure(typeof b.projectId==='string'&&projectIdRe.test(b.projectId),'invalid_pro
  return answer({error:'unknown_action'},400);
 }
 Deno.serve(async(req)=>{try{return await handle(req);}catch(e){const status=Number((e as any)?.status)||503;
- const safeCodes=new Set(['invalid_request','invalid_json','invalid_project','invalid_file_key','file_too_large','file_type_not_allowed','file_size_required','video_required','creator_only','accepted_editor_only','project_not_accepted','not_a_project_participant','invalid_file_kind','file_message_not_found','file_kind_mismatch','payment_required','rating_required','payment_held','paid_revision_mismatch','legacy_file_needs_project_link','file_not_in_project','different_project_file','message_id_required','wrong_project_partner','file_owner_mismatch','source_file_requires_attachment','legacy_file_kind_unsupported','file_owner_not_in_project','preview_editor_only','request_too_large','upload_signing_unavailable']);
+ const safeCodes=new Set(['invalid_request','invalid_json','invalid_project','invalid_file_key','file_too_large','file_type_not_allowed','file_size_required','video_required','creator_only','accepted_editor_only','project_not_accepted','not_a_project_participant','invalid_file_kind','file_message_not_found','file_kind_mismatch','payment_required','rating_required','payment_held','paid_revision_mismatch','legacy_file_needs_project_link','file_not_in_project','different_project_file','message_id_required','wrong_project_partner','file_owner_mismatch','source_file_requires_attachment','legacy_file_kind_unsupported','file_owner_not_in_project','preview_editor_only','request_too_large','upload_signing_unavailable','delivery_revision_locked','delivery_lock_lookup_failed']);
  const code=(e instanceof Error&&safeCodes.has(e.message))?e.message:'secure_media_unavailable';
  return answer({error:code},status===400||status===403||status===404||status===413?status:503);
 }});

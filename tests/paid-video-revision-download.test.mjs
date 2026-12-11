@@ -22,7 +22,10 @@ function fixture(endpoint,opts={}){
    if(table==='projects')return {data:single?project:[project]};
    if(table==='messages')return {data:single?message:[message]};
    if(table==='ax_project_payment_proofs')return {data:opts.noProof?[]:[{id:'proof'}]};
-   if(table==='ax_project_order_intents')return {data:single?{id:'intent'}:[{id:'intent'}]};
+   if(table==='ax_project_order_intents'){
+ if(opts.action==='upload'){check(filters.project_id===pid,'lock query scope');return opts.lockError?{error:{message:'network'}}:{data:opts.bound?[{id:'intent'}]:[]};}
+ return {data:single?{id:'intent'}:[{id:'intent'}]};
+ }
    if(table==='ax_project_payment_holds')return {data:single?(opts.held?{intent_id:'intent'}:null):(opts.held?[{intent_id:'intent'}]:[])};
    if(table==='ax_legacy_delivery_links')return {data:null};
    if(table==='project_attachments')return {data:[{id:'source'}]};
@@ -32,10 +35,10 @@ function fixture(endpoint,opts={}){
  const Deno={env:{get:()=> 'mock'},serve:fn=>handler=fn};
  class Response{constructor(body,init={}){this.status=init.status||200;this.data=body?JSON.parse(body):null}}
  class Command{constructor(x){this.input=x}}
- const getSignedUrl=async(client,cmd,options)=>{state.signs.push({input:cmd.input,options});return 'mock-signed-url'};
+ const getSignedUrl=async(client,cmd,options)=>{state.signs.push({input:cmd.input,options});return opts.unsigned?'https://example.invalid/put':'https://example.invalid/put?X-Amz-SignedHeaders=host%3Bif-none-match'};
  const console={error:()=>{}};
  new Function('Deno','createClient','S3Client','PutObjectCommand','GetObjectCommand','getSignedUrl','Response','crypto','console',endpoint==='web'?ps+'\n'+ws:ms)(Deno,()=>admin,class{},Command,Command,getSignedUrl,Response,{randomUUID:()=>mid},console);
- return {state,run:()=>handler({method:'POST',headers:{get:()=> 'Bearer token'},text:async()=>JSON.stringify({action:'download',projectId:pid,fileKey,kind,messageId:mid})})};
+ return {state,run:()=>handler({method:'POST',headers:{get:()=> 'Bearer token'},text:async()=>JSON.stringify({action:opts.action||'download',projectId:pid,fileKey,kind,messageId:mid,fileName:'test.mp4',mimeType:'video/mp4',size:100,writeOnce:opts.writeOnce})})};
 }
 const cases=[
  ['exact paid revision signs only after RPC on web and mobile',async()=>{for(const endpoint of ['web','mobile']){const x=fixture(endpoint);const r=await x.run();check(r.status===200&&x.state.signs.length===1&&x.state.rpc.length===1,'allowed '+endpoint);const a=x.state.rpc[0];check(a.name==='ax_authorize_paid_revision_download'&&a.args.p_project_id===pid&&a.args.p_creator===c&&a.args.p_message_id===mid&&a.args.p_file_key===key('final'),'scope')}}],
@@ -52,4 +55,14 @@ const cases=[
  ['source attachment path does not enter final authorization',async()=>{for(const endpoint of ['web','mobile']){const x=fixture(endpoint,{key:'users/'+c+'/projects/'+pid+'/source/a.mp4',kind:'source',noProof:true});const r=await x.run();check(r.status===200&&x.state.signs.length===1&&!x.state.rpc.length,'source '+endpoint)}}]
 ];
 
+cases.push(
+ ['bound payment prevents new final signing in both handlers',async()=>{for(const endpoint of ['web','mobile']){const x=fixture(endpoint,{action:'upload',actor:f,bound:true});const r=await x.run();check(r.status===403&&r.data.error==='delivery_revision_locked'&&!x.state.signs.length,'bound '+endpoint)}}],
+ ['bound payment prevents web preview signing',async()=>{const x=fixture('web',{action:'upload',actor:f,kind:'preview',bound:true});const r=await x.run();check(r.status===403&&!x.state.signs.length,'preview lock')}],
+ ['lock query failure fails closed',async()=>{for(const endpoint of ['web','mobile']){const x=fixture(endpoint,{action:'upload',actor:f,lockError:true});const r=await x.run();check(r.status===503&&!x.state.signs.length,'lookup '+endpoint)}}],
+ ['unbound final upload retains old signing contract',async()=>{for(const endpoint of ['web','mobile']){const x=fixture(endpoint,{action:'upload',actor:f});const r=await x.run();check(r.status===200&&x.state.signs.length===1&&r.data.key.startsWith('users/'+f+'/projects/'+pid+'/final/')&&!r.data.uploadHeaders&&!x.state.signs[0].input.IfNoneMatch,'old client '+endpoint)}}],
+ ['write-once opt-in signs mandatory condition and returns header',async()=>{for(const endpoint of ['web','mobile']){const x=fixture(endpoint,{action:'upload',actor:f,writeOnce:true});const r=await x.run();check(r.status===200&&r.data.uploadHeaders['If-None-Match']==='*'&&x.state.signs[0].input.IfNoneMatch==='*'&&x.state.signs[0].options.signableHeaders.has('if-none-match')&&r.data.expiresIn===(endpoint==='web'?60:90),'conditional '+endpoint)}}],
+ ['unsigned condition never returns a URL',async()=>{for(const endpoint of ['web','mobile']){const x=fixture(endpoint,{action:'upload',actor:f,writeOnce:true,unsigned:true});const r=await x.run();check(r.status===503&&!r.data.uploadUrl,'unsigned '+endpoint)}}],
+ ['bound project ordinary chat and creator source uploads unchanged',async()=>{for(const endpoint of ['web','mobile'])for(const [kind,actor] of [['chat',f],['source',c]]){const x=fixture(endpoint,{action:'upload',actor,kind,bound:true});const r=await x.run();check(r.status===200&&x.state.signs.length===1&&!x.state.reads.includes('ax_project_order_intents'),'ordinary '+endpoint)}}],
+ ['unauthorized final upload never signs',async()=>{for(const endpoint of ['web','mobile'])for(const actor of [c,other]){const x=fixture(endpoint,{action:'upload',actor});const r=await x.run();check(r.status===403&&!x.state.signs.length,'actor '+endpoint)}}]
+);
 for(const [name,fn] of cases)test(name,fn);
