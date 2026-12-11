@@ -291,6 +291,7 @@ async function doLogin() {
       skills: profile.skills || [],
       portfolio_links: profile.portfolio_links || {},
       resume_url: profile.resume_url || '',
+      resume_shared_with_creators: profile.resume_shared_with_creators === true,
       photo_url: profile.photo_url || '',
       experience: profile.experience || [],
       upiId: profile.upi_id || '',
