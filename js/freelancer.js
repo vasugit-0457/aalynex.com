@@ -34,9 +34,9 @@ function axEnsureOpenMarketRealtime(user) {
 }
 async function axRefreshOpenMarketRequests() {
   if (!supaClient || !CU || CU.role !== 'freelancer') return;
-  const user = CU;
+  const user = CU, epoch = window._accountSessionEpoch || 0;
   await syncFromSupabase(user, {coreOnly: true});
-  if (CU?.id === user.id && (currentFreelancerPage === 'home' || currentFreelancerPage === 'browse')) {
+  if (CU?.id === user.id && (window._accountSessionEpoch || 0) === epoch && (currentFreelancerPage === 'home' || currentFreelancerPage === 'browse')) {
     renderF(currentFreelancerPage, true);
   }
 }
@@ -238,7 +238,7 @@ async function acceptProject(id) {
   if (!projectId || !supaClient || !CU?.id || CU.role !== 'freelancer') {
     showToast('Sign in as a freelancer to accept projects.', 'err', ''); return;
   }
-  const user = CU, account = CU.id, epoch = window._accountSessionEpoch || 0;
+  const account = CU.id, epoch = window._accountSessionEpoch || 0;
   const current = () => CU?.id === account && CU.role === 'freelancer' && (window._accountSessionEpoch || 0) === epoch;
   const pendingKey = JSON.stringify([account, epoch, projectId]);
   if (axAcceptingProjects.has(pendingKey)) return;
