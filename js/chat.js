@@ -532,8 +532,8 @@ function renderMsgs(msgs, myId) {
         } else {
           buttonsHtml = `
             <div style="display:flex; gap:6px; margin-top:10px;">
-              <button class="btn btn-green-btn btn-xs" data-app-click="${appEvent("acceptNegotiation", [{ appRef: "element" }, String(attrSafe(projId) ?? ''), String(attrSafe(newPrice) ?? ''), String(attrSafe(newDate) ?? ''), String(attrSafe(m.from) ?? '')])}">Accept Offer</button>
-              <button class="btn btn-danger btn-xs" style="border:1px solid var(--red); color:var(--red);" data-app-click="${appEvent("rejectNegotiation", [{ appRef: "element" }, String(attrSafe(projId) ?? ''), String(attrSafe(m.from) ?? '')])}">Reject</button>
+              <button class="btn btn-green-btn btn-xs" data-app-click="${appEvent("acceptNegotiation", [{ appRef: "element" }, String(attrSafe(projId) ?? ''), String(attrSafe(newPrice) ?? ''), String(attrSafe(newDate) ?? ''), String(attrSafe(m.from) ?? ''), String(m.id ?? '')])}">Accept Offer</button>
+              <button class="btn btn-danger btn-xs" style="border:1px solid var(--red); color:var(--red);" data-app-click="${appEvent("rejectNegotiation", [{ appRef: "element" }, String(attrSafe(projId) ?? ''), String(attrSafe(m.from) ?? ''), String(m.id ?? '')])}">Reject</button>
             </div>`;
         }
       }
