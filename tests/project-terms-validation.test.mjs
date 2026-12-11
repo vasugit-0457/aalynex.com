@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 const c=readFileSync(new URL('../js/creator.js',import.meta.url),'utf8');
 const f=readFileSync(new URL('../js/freelancer.js',import.meta.url),'utf8');
 const helpers=c.slice(c.indexOf('function axParseProjectBudget'),c.indexOf('// Retain only confirmed upload keys'));
-const negotiation=f.slice(f.indexOf('async function acceptNegotiation'),f.indexOf('function rejectNegotiation'));
+const negotiation=f.slice(f.indexOf('async function acceptNegotiation'),f.indexOf('async function rejectNegotiation'));
 
 const v=new Function(helpers+'\nreturn {axParseProjectBudget,axProjectToday,axValidProjectDeadline};')();
 const cases=[
@@ -19,7 +19,7 @@ function fixture(mode) {
  const btn={disabled:false,innerText:'Accept',nextElementSibling:{style:{display:''}},parentElement:{innerHTML:''}};
  const DB={projects:()=>projects,saveProjects:x=>projects=x};
  const supaClient={auth:{getSession:async()=>({data:{session:{user:{id:'owner'}}}})},from(){return {update(payload){state.updates++;return {eq(){return this},select(){return this},async maybeSingle(){if(mode==='switch')window._accountSessionEpoch++;if(mode==='error')return {error:{message:'denied'}};if(mode==='zero')return {data:null};return {data:{id:'p',...payload}}}}}}}};
- const fn=new Function('DB','CU','window','supaClient','showToast','sendMsg','fmt','fmtDate',helpers+negotiation+'\nreturn acceptNegotiation;')(DB,CU,window,supaClient,(m,t)=>state.toasts.push([m,t]),async()=>state.messages++,String,String);
+ const fn=new Function('DB','CU','window','supaClient','showToast','sendMsg','fmt','fmtDate',helpers+negotiation+'\nreturn acceptNegotiation;')(DB,CU,window,supaClient,(m,t)=>state.toasts.push([m,t]),async()=>{state.messages++;return {ok:mode!=='notice-failed'}},String,String);
  return {fn,btn,state,DB,deadline};
 }
 cases.push(
@@ -28,4 +28,5 @@ cases.push(
  ['failed or zero-row offer does not announce acceptance',async()=>{for(const mode of ['error','zero']){const f=fixture(mode);await f.fn(f.btn,'p','150',f.deadline,'editor');if(f.state.messages||f.DB.projects()[0].budget!==100||f.btn.disabled)throw Error('failure');}}],
  ['stale account response ignored',async()=>{const f=fixture('switch');await f.fn(f.btn,'p','150',f.deadline,'editor');if(f.state.messages||f.DB.projects()[0].budget!==100)throw Error('stale result');}]
 );
+cases.push(['accepted terms retained when notification is not confirmed',async()=>{const f=fixture('notice-failed');await f.fn(f.btn,'p','150',f.deadline,'editor');if(f.DB.projects()[0].budget!==150||!f.state.toasts.some(x=>x[0].includes('not confirmed')&&x[1]==='info')||f.state.toasts.some(x=>x[1]==='ok'))throw Error('notice acknowledgement');}]);
 for(const [name,fn] of cases)test(name,fn);
