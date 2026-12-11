@@ -218,19 +218,34 @@ function deleteProjectConfirm(pid) {
   if (confirm(`"${p.title}" Do you want to remove the project?`)) deleteProject(pid);
 }
 
+// Delete only the parent row: its existing FK cascades attachment records atomically.
+const axPendingProjectDeletes = new Set();
 async function deleteProject(pid) {
-  if (supaClient) {
-    try {
-      await supaClient.from('project_attachments').delete().eq('project_id', pid);
-      const { error } = await supaClient.from('projects').delete().eq('id', pid);
-      if (error) { showToast('Delete failed: ' + error.message, 'err', ''); return; }
-    } catch (e) { showToast('Delete failed. Try again.', 'err', ''); return; }
+  if (!supaClient || !CU?.id || CU.role !== 'creator') {
+    showToast('Sign in as the project owner to remove it.', 'err', ''); return;
   }
-  DB.saveProjects(DB.projects().filter(x => x.id !== pid));
-  DB.saveAttachments((DB.attachments() || []).filter(a => a.projectId !== pid));
-  showToast('Project removed.', 'ok', '🗑️');
-  activeManageProjectId = null;
-  cPage('projects', document.querySelector('[data-page="projects"]'));
+  const account = CU.id, epoch = window._accountSessionEpoch || 0;
+  const current = () => CU?.id === account && (window._accountSessionEpoch || 0) === epoch;
+  const pendingKey = JSON.stringify([account, epoch, pid]);
+  if (axPendingProjectDeletes.has(pendingKey)) return;
+  axPendingProjectDeletes.add(pendingKey);
+  try {
+    const { data: auth, error: authError } = await supaClient.auth.getSession();
+    if (!current()) return;
+    if (authError || auth?.session?.user?.id !== account) throw Error('Sign in again before removing this project.');
+    const { data, error } = await supaClient.from('projects').delete()
+      .eq('id', pid).eq('creator_id', account).select('id').maybeSingle();
+    if (!current()) return;
+    if (error) throw error;
+    if (data?.id !== pid) throw Error('Project was not removed. Refresh and check your access.');
+    DB.saveProjects(DB.projects().filter(x => x.id !== pid));
+    DB.saveAttachments((DB.attachments() || []).filter(a => a.projectId !== pid));
+    showToast('Project removed.', 'ok', '🗑️');
+    activeManageProjectId = null;
+    cPage('projects', document.querySelector('[data-page="projects"]'));
+  } catch (e) {
+    if (current()) showToast('Delete failed: ' + (e?.message || 'Try again.'), 'err', '');
+  } finally { axPendingProjectDeletes.delete(pendingKey); }
 }
 function cProjectEdit(pid) {
   const p = DB.projects().find(x => x.id === pid);
