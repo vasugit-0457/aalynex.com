@@ -613,7 +613,11 @@ function renderMsgs(msgs, myId) {
       const note = parts[4] || '';
 
       const allowActions = !isMine && isCreator;
-      const actionsHtml = allowActions ? `<div style="margin-top:10px; font-size:0.8rem; font-weight:600; color:var(--text-3);">Offer Responded</div>` : '';
+      const actionsHtml = allowActions ? `
+            <div style="display:flex; gap:6px; margin-top:10px;">
+              <button class="btn btn-green-btn btn-xs" data-app-click="${appEvent("acceptNegotiation", [{ appRef: "element" }, String(attrSafe(projId) ?? ''), String(attrSafe(newPrice) ?? ''), String(attrSafe(newDate) ?? ''), String(attrSafe(m.from) ?? ''), String(m.id ?? '')])}">Accept Offer</button>
+              <button class="btn btn-danger btn-xs" style="border:1px solid var(--red); color:var(--red);" data-app-click="${appEvent("rejectNegotiation", [{ appRef: "element" }, String(attrSafe(projId) ?? ''), String(attrSafe(m.from) ?? ''), String(m.id ?? '')])}">Reject</button>
+            </div>` : '';
       const buttonsHtml = `<div data-ax-offer-id="${escapeHtml(String(m.id || ''))}" data-ax-offer-account="${escapeHtml(String(myId))}" data-ax-offer-epoch="${escapeHtml(String(window._accountSessionEpoch || 0))}" data-ax-offer-action="${allowActions}" style="margin-top:10px;">
         <div data-ax-offer-status="" role="status"><span style="font-size:0.8rem;color:var(--text-3);">Checking offer status…</span></div>
         <template>${actionsHtml}</template></div>`;
