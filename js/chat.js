@@ -382,6 +382,95 @@ async function axDownloadMessageFile(messageId) {
   } catch (e) {showToast(e.message || 'Cannot download attachment.','err','');}
 }
 
+// Read-only status refresh. Paint offer cards only, never rebuild the chat
+// or infer an offer's state from unrelated free-text messages.
+let axOfferStatusTimer = null, axOfferStatusBusy = false;
+function axOfferStatusView(row, allowActions, failed = false) {
+  if (failed) return {key:'error',label:'Offer status unavailable — checking again',actions:false};
+  const labels = {
+    pending:'Awaiting response', accepted:'Offer Accepted', rejected:'Offer Rejected',
+    outdated:'Outdated Offer', expired:'Offer Expired', unavailable:'Offer Unavailable',
+    payment_locked:'Payment locked — offer unavailable'
+  };
+  const state = row?.state;
+  if (!Object.prototype.hasOwnProperty.call(labels,state)) return {key:'unverified',label:'Unverified offer — request a fresh counter-offer',actions:false};
+  const actions = state === 'pending' && row.can_respond === true && allowActions === true;
+  return {key:state+(actions?':actions':''),label:labels[state],actions};
+}
+function axPaintOfferStatus(node, view) {
+  const target = node.querySelector('[data-ax-offer-status]');
+  if (!target || target.dataset.axOfferStatus === view.key) return;
+  // A locally submitted response may still be in flight. Do not replace its controls.
+  if (target.querySelector('button:disabled')) return;
+  target.dataset.axOfferStatus = view.key;
+  target.replaceChildren();
+  const label = document.createElement('span');
+  label.textContent = view.label;
+  label.style.cssText = 'font-size:0.8rem;font-weight:600;color:var(--text-3)';
+  if (view.key==='accepted') label.style.color='var(--green)';
+  if (view.key==='rejected') label.style.color='var(--red)';
+  target.appendChild(label);
+  if (view.actions) {
+    const template = node.querySelector('template');
+    if (template) target.appendChild(template.content.cloneNode(true));
+  }
+}
+function axQueueOfferStatus(delay = 0) {
+  if (axOfferStatusBusy) return;
+  if (axOfferStatusTimer !== null) clearTimeout(axOfferStatusTimer);
+  axOfferStatusTimer = setTimeout(() => { axOfferStatusTimer = null; void axRefreshOfferStatuses(); },delay);
+}
+async function axOfferStatusRequest(request) {
+  let timer;
+  const controller = new AbortController();
+  try {
+    const query = typeof request?.abortSignal === 'function' ? request.abortSignal(controller.signal) : request;
+    return await Promise.race([Promise.resolve(query), new Promise((_, reject) => {
+      timer=setTimeout(()=>{controller.abort();reject(Error('Offer status timeout'));},10000);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+async function axRefreshOfferStatuses() {
+  if (axOfferStatusBusy || !CU?.id || !supaClient) return;
+  const account = String(CU.id), epoch = String(window._accountSessionEpoch || 0);
+  const box = document.getElementById('chat-msgs-el');
+  const scoped = () => Array.from(box?.querySelectorAll('[data-ax-offer-id]') || []).filter(n =>
+    n.dataset.axOfferAccount === account && n.dataset.axOfferEpoch === epoch);
+  const nodes = scoped();
+  if (!nodes.length) return;
+  const current = () => String(CU?.id || '') === account &&
+    String(window._accountSessionEpoch || 0) === epoch && document.getElementById('chat-msgs-el') === box;
+  if (document.hidden) { axQueueOfferStatus(6000); return; }
+  axOfferStatusBusy = true;
+  try {
+    const ids = [...new Set(nodes.map(n=>n.dataset.axOfferId).filter(id=>axChatUUID.test(id)))];
+    const auth = await axOfferStatusRequest(supaClient.auth.getSession());
+    if (!current()) return;
+    if (auth?.error || auth?.data?.session?.user?.id !== account) throw Error('Session changed');
+    const rows = new Map();
+    for (let i=0;i<ids.length;i+=100) {
+      const batch = ids.slice(i,i+100);
+      const result = await axOfferStatusRequest(supaClient.rpc('ax_negotiation_offer_statuses',{p_offer_ids:batch}));
+      if (!current()) return;
+      if (result?.error || !Array.isArray(result?.data)) throw Error('Offer status unavailable');
+      for (const row of result.data) if (batch.includes(row?.offer_id)) rows.set(row.offer_id,row);
+    }
+    for (const n of nodes) {
+      if (!current() || !box.contains(n)) continue;
+      axPaintOfferStatus(n,axOfferStatusView(rows.get(n.dataset.axOfferId), n.dataset.axOfferAction==='true'));
+    }
+  } catch (_) {
+    if (current()) for (const n of nodes) if (box.contains(n)) axPaintOfferStatus(n,axOfferStatusView(null,false,true));
+  } finally {
+    axOfferStatusBusy = false;
+    // Stop when the chat closes. Re-rendered cards get an immediate follow-up.
+    const active = document.getElementById('chat-msgs-el');
+    if (CU?.id && active?.querySelector('[data-ax-offer-id]')) {
+      axQueueOfferStatus(current() && scoped().every(n=>nodes.includes(n)) ? 6000 : 0);
+    }
+  }
+}
+
 function renderMsgs(msgs, myId) {
   msgs = axChatMergeMessages(msgs, myId);
   if (!msgs || !msgs.length)
@@ -523,20 +612,12 @@ function renderMsgs(msgs, myId) {
       const newDate = parts[3];
       const note = parts[4] || '';
 
-      let buttonsHtml = '';
-      if (!isMine && isCreator) {
-        const hasResponded = msgs.slice(idx + 1).some(msg => String(msg.from).toLowerCase() === String(myId).toLowerCase() && (msg.text.includes('✅ Offer Accepted') || msg.text.includes('❌ Offer Rejected')));
-
-        if (hasResponded) {
-          buttonsHtml = `<div style="margin-top:10px; font-size:0.8rem; font-weight:600; color:var(--text-3);">Offer Responded</div>`;
-        } else {
-          buttonsHtml = `
-            <div style="display:flex; gap:6px; margin-top:10px;">
-              <button class="btn btn-green-btn btn-xs" data-app-click="${appEvent("acceptNegotiation", [{ appRef: "element" }, String(attrSafe(projId) ?? ''), String(attrSafe(newPrice) ?? ''), String(attrSafe(newDate) ?? ''), String(attrSafe(m.from) ?? ''), String(m.id ?? '')])}">Accept Offer</button>
-              <button class="btn btn-danger btn-xs" style="border:1px solid var(--red); color:var(--red);" data-app-click="${appEvent("rejectNegotiation", [{ appRef: "element" }, String(attrSafe(projId) ?? ''), String(attrSafe(m.from) ?? ''), String(m.id ?? '')])}">Reject</button>
-            </div>`;
-        }
-      }
+      const allowActions = !isMine && isCreator;
+      const actionsHtml = allowActions ? `<div style="margin-top:10px; font-size:0.8rem; font-weight:600; color:var(--text-3);">Offer Responded</div>` : '';
+      const buttonsHtml = `<div data-ax-offer-id="${escapeHtml(String(m.id || ''))}" data-ax-offer-account="${escapeHtml(String(myId))}" data-ax-offer-epoch="${escapeHtml(String(window._accountSessionEpoch || 0))}" data-ax-offer-action="${allowActions}" style="margin-top:10px;">
+        <div data-ax-offer-status="" role="status"><span style="font-size:0.8rem;color:var(--text-3);">Checking offer status…</span></div>
+        <template>${actionsHtml}</template></div>`;
+      axQueueOfferStatus();
 
       return `
       <div style="display:flex; flex-direction:column; align-items:${escapeHtml(flexAlign)}; margin-bottom:8px; width:100%;">
