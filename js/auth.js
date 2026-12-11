@@ -1,6 +1,7 @@
 // Each login/logout invalidates callbacks and in-flight sync from the previous session.
 window._accountSessionEpoch = window._accountSessionEpoch || 0;
 function cleanupAccountRealtime() {
+  if (typeof axClearFinalDeliveries === 'function') axClearFinalDeliveries();
   if (window.axChatV2?.enabled) { try { window.axChatV2.cleanup(); } catch (_) {} }
   clearTimeout(window._rtProjTimer);
   window._rtProjTimer = null;
