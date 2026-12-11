@@ -111,7 +111,9 @@ async function completePayment(request = null) {
   if(readiness.projectId!==projectId||readiness.canStartCheckout!==true)
     throw new Error(typeof axBillingText==='function'?axBillingText(readiness.status):'Live project billing review required.');
   await axVerifyCheckoutRevision(p,expected,owns);
-  const order=await call('project-order-v2',{projectId});
+  const order=await call('project-order-v2',{projectId,revision:expected});
+  if(!order.revision||!['finalId','previewId','finalKey','previewKey'].every(k=>order.revision[k]===expected[k]))
+    throw new Error('Payment order revision could not be verified. Do not pay; refresh the latest delivery.');
   if(!owns()){reset();return;}
   if(order.project_id!==projectId||!/^order_[A-Za-z0-9]+$/.test(order.id||'')||!/^rzp_live_/.test(order.key_id||'')||!Number.isSafeInteger(order.amount)||order.amount<=0||order.currency!=='INR') throw new Error('Invalid server checkout response');
   // A new revision may have arrived while the order was prepared. Do not open checkout.
