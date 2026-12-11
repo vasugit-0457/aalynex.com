@@ -28,7 +28,9 @@ window.addEventListener('load', async () => {
             profession: profile.profession || '',
             platform: profile.platform || '',
             avatar: (profile.name || 'U').charAt(0).toUpperCase(),
-            createdAt: new Date(profile.created_at).getTime()
+            createdAt: new Date(profile.created_at).getTime(),
+            resume_url: profile.resume_url || '',
+            resume_shared_with_creators: profile.resume_shared_with_creators === true
           };
           loginSuccess(u);
           return;
