@@ -346,6 +346,7 @@ async function saveProjectEdit(pid) {
     // Save replacements first so failed uploads never remove the existing files.
     for (const f of filesToAdd) {
       if (!editing()) return;
+      if (!newProjectFiles.includes(f)) continue;
       phase = 'File upload (' + f.name + ')';
       const key = await s3Upload(f.file, 'projects');
       if (!editing()) return;
@@ -370,6 +371,7 @@ async function saveProjectEdit(pid) {
 
     for (const attId of removeIds) {
       if (!editing()) return;
+      if (!(window._editRemoveAtts || []).some(x => String(x) === attId)) continue;
       phase = 'Attachment removal';
       const { data: removed, error } = await supaClient.from('project_attachments').delete()
         .eq('id', attId).eq('project_id', pid).eq('creator_id', account).select('id').maybeSingle();
