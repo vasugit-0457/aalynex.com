@@ -34,9 +34,9 @@ function axEnsureOpenMarketRealtime(user) {
 }
 async function axRefreshOpenMarketRequests() {
   if (!supaClient || !CU || CU.role !== 'freelancer') return;
-  const user = CU;
+  const user = CU, epoch = window._accountSessionEpoch || 0;
   await syncFromSupabase(user, {coreOnly: true});
-  if (CU?.id === user.id && (currentFreelancerPage === 'home' || currentFreelancerPage === 'browse')) {
+  if (CU?.id === user.id && (window._accountSessionEpoch || 0) === epoch && (currentFreelancerPage === 'home' || currentFreelancerPage === 'browse')) {
     renderF(currentFreelancerPage, true);
   }
 }
@@ -234,54 +234,100 @@ function fBrowse() {
 }
 
 async function acceptProject(id) {
-  if (axAcceptingProjects.has(String(id))) return;
-  axAcceptingProjects.add(String(id));
-  try {
-  let creatorId = null;
-  const localProject = DB.projects().find(p=>String(p.id)===String(id));
-  const isMarket = localProject?.openMarket === true;
-  if (isMarket && (!supaClient || CU?.role !== 'freelancer')) {
-    showToast('Sign in as a freelancer to accept Open Market projects.', 'err', '');
-    return;
+  const projectId = String(id ?? '');
+  if (!projectId || !supaClient || !CU?.id || CU.role !== 'freelancer') {
+    showToast('Sign in as a freelancer to accept projects.', 'err', ''); return;
   }
-
-  if (supaClient) {
-    if (isMarket) {
-      // The server performs the single-winner atomic claim; never trust a browser-side lock.
-      const {data: claimed, error} = await supaClient.rpc('ax_claim_open_market_project', {p_project_id: String(id)});
-      if (error || claimed !== true) {
-        showToast(error ? 'Unable to accept: ' + error.message : 'This project has already been accepted.', 'err', '');
-        await axRefreshOpenMarketRequests();
-        return;
-      }
-      creatorId = localProject?.creatorId || null;
-    } else {
-      const { data, error } = await supaClient.from('projects')
-        .update({ freelancer_id: CU.id, status: 'ongoing' })
-        .eq('id', id).eq('status', 'open').is('freelancer_id', null).select();
-      if (error || !data || data.length === 0) {
-        showToast('Project already taken by another freelancer!', 'err', '');
-        await axRefreshOpenMarketRequests();
-        return;
-      }
-      creatorId = data[0].creator_id;
+  const account = CU.id, epoch = window._accountSessionEpoch || 0;
+  const current = () => CU?.id === account && CU.role === 'freelancer' && (window._accountSessionEpoch || 0) === epoch;
+  const pendingKey = JSON.stringify([account, epoch, projectId]);
+  if (axAcceptingProjects.has(pendingKey)) return;
+  axAcceptingProjects.add(pendingKey);
+  const local = DB.projects().find(p => String(p.id) === projectId);
+  const fields = 'id,creator_id,freelancer_id,status,title,budget,deadline,content_type';
+  const read = async () => {
+    const { data, error } = await supaClient.from('projects').select(fields).eq('id', projectId).maybeSingle();
+    if (error) throw error;
+    return data;
+  };
+  const assignedToMe = row => row && String(row.id) === projectId && row.freelancer_id === account && row.status === 'ongoing';
+  const refresh = async () => {
+    if (!current()) return;
+    try { await axRefreshOpenMarketRequests(); } catch (_) {
+      if (current()) showToast('Could not refresh requests. Please retry refresh.', 'info', '');
     }
-  }
-
-  const projs = DB.projects(), p = projs.find(x => x.id === id);
-  if (p) {
-    if (p.freelancerId && !supaClient) { showToast('Project already taken!', 'err', ''); renderF('browse'); return; }
-    p.freelancerId = CU.id; p.status = 'ongoing'; DB.saveProjects(projs);
-    if (!creatorId) creatorId = p.creatorId;
-  }
-
-  // Files are creator-owned project attachments, not outgoing freelancer chat messages.
-  // Never repost them with freelancer sender_id: this mislabels source as a final.
-  sendAcceptanceNotificationEmail(creatorId, p?.title, p?.budget, p?.deadline, p?.contentType);
-  showToast('Project accepted! Open Ongoing to view creator files.', 'ok', '🎉');
-
-  renderF('ongoing');
-  } finally { axAcceptingProjects.delete(String(id)); }
+  };
+  let confirmed = false, newlyAccepted = false, row = null, failure = null;
+  try {
+    const { data: auth, error: authError } = await supaClient.auth.getSession();
+    if (!current()) return;
+    if (authError || auth?.session?.user?.id !== account) throw Error('Sign in again before accepting a project.');
+    if (local && axIsFreelancerRequest(local)) {
+      try {
+        if (local.openMarket === true) {
+          // Keep the server's existing atomic first-accept-wins RPC.
+          const { data: claimed, error } = await supaClient.rpc('ax_claim_open_market_project', {p_project_id: projectId});
+          if (error) throw error;
+          newlyAccepted = claimed === true;
+          confirmed = newlyAccepted;
+        } else {
+          const { data, error } = await supaClient.from('projects')
+            .update({ freelancer_id: account, status: 'ongoing' })
+            .eq('id', projectId).eq('status', 'open').is('freelancer_id', null)
+            .or('open_market.is.null,open_market.eq.false').contains('invited_freelancers', [account])
+            .select(fields).maybeSingle();
+          if (error) throw error;
+          row = data;
+          confirmed = newlyAccepted = !!assignedToMe(row);
+        }
+      } catch (e) { failure = e; }
+      if (!current()) return;
+    }
+    // A request can commit even if the browser loses its response. Read only
+    // through existing RLS; do not assume a hidden row was claimed by someone else.
+    if (!row || !confirmed) {
+      try { row = await read(); } catch (e) { failure = failure || e; }
+      if (!current()) return;
+      if (row) confirmed = !!assignedToMe(row);
+    }
+    if (!confirmed) {
+      const message = String(failure?.message || '');
+      const premium = /premium|managed.editor/i.test(message);
+      const denied = failure?.code === '42501' || failure?.status === 403;
+      const taken = row && row.freelancer_id && row.freelancer_id !== account;
+      showToast(premium ? 'This project requires eligible Premium access.' :
+        denied ? 'You are not permitted to accept this project.' :
+        taken ? 'This project has already been accepted.' :
+        failure ? 'Acceptance could not be confirmed. Refresh requests and try again.' :
+        'Project no longer available or your eligibility has changed. Refresh requests.', 'err', '');
+      await refresh();
+      return;
+    }
+    if (!current()) return;
+    // Only confirmed server results may mutate local assignment. The RPC true
+    // response is authoritative even if its follow-up read is unavailable.
+    if (row && assignedToMe(row)) {
+      DB.saveProjects(DB.projects().map(p => String(p.id) === projectId ? {
+        ...p, freelancerId: account, status: row.status, creatorId: row.creator_id,
+        title: row.title, budget: row.budget, deadline: row.deadline, contentType: row.content_type
+      } : p));
+    } else if (newlyAccepted) {
+      DB.saveProjects(DB.projects().map(p => String(p.id) === projectId && p.status === 'open' ? {
+        ...p, freelancerId: account, status: 'ongoing'
+      } : p));
+    }
+    // Do not send duplicate acceptance emails for read-back recovery.
+    if (newlyAccepted && row && assignedToMe(row) && row.creator_id) {
+      try { sendAcceptanceNotificationEmail(row.creator_id, row.title, row.budget, row.deadline, row.content_type); }
+      catch (_) { /* confirmed assignment is independent of email delivery */ }
+    }
+    showToast(newlyAccepted ? 'Project accepted! Open Ongoing to view creator files.' :
+      'Project already assigned to you. Open Ongoing to view creator files.', 'ok', '🎉');
+    await refresh();
+    if (current()) renderF('ongoing');
+  } catch (_) {
+    if (current()) showToast('Unable to verify project acceptance. Refresh and try again.', 'err', '');
+  } finally { axAcceptingProjects.delete(pendingKey); }
 }
 
 function viewProject(id) {
