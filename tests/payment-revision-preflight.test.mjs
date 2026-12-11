@@ -26,7 +26,7 @@ function fixture(opts={}){
  },functions:{invoke:async(name,{body})=>{state.calls.push(name);check(body.projectId===pid,'wrong checkout project');if(name==='project-media-v2')return {data:{projectId:pid,paid:!!opts.paid,verified:!!opts.paid,downloadUnlocked:!!opts.paid}};
  if(name==='project-recover-v2')return {data:{project_id:pid,status:opts.recovery||'no_managed_checkout'}};
  if(name==='project-billing-readiness-v1')return {data:{projectId:pid,canStartCheckout:true}};
- if(name==='project-order-v2'){state.orders++;if(opts.newDuringOrder)rows=[a,b,c,d];return {data:{project_id:pid,id:'order_test',key_id:'rzp_live_mock',amount:10300,currency:'INR'}};}
+ if(name==='project-order-v2'){state.orders++;check(body.revision?.finalId===b.id&&body.revision?.previewId===a.id&&body.revision?.finalKey===b.file_url&&body.revision?.previewKey===a.file_url,'exact request');if(opts.newDuringOrder)rows=[a,b,c,d];return {data:{project_id:pid,id:'order_test',key_id:'rzp_live_mock',amount:10300,currency:'INR',revision:opts.noBinding?null:opts.wrongBinding?{...body.revision,finalKey:'different'}:body.revision}};}
  throw Error('Unexpected provider call');}}};
  const document={querySelectorAll:()=>[],querySelector:()=>null};
  const args=['CU','DB','window','document','supaClient','activeManageProjectId','showToast','syncFromSupabase','renderC','wfStep','currentChatUserId','axCheckVerifiedChatPayment','axBillingReady','axBillingKey','axRefreshBillingStatus'];
@@ -48,4 +48,5 @@ const cases=[
  ['bounded history refuses a saturated response',async()=>{const many=Array.from({length:2000},(_,i)=>({...a,id:id(i+100),file_url:a.file_url.replace('/preview/','/chat/')}));const f=fixture({rows:many});await f.completePayment();check(f.state.reads===10&&!f.state.orders,'bounded');}]
 ];
 
+cases.push(['missing or mismatched server binding blocks Razorpay',async()=>{for(const opts of [{noBinding:true},{wrongBinding:true}]){const f=fixture(opts);await f.completePayment();check(f.state.orders===1&&!f.state.opened,'server mismatch');}}]);
 for(const [name,fn] of cases)test(name,fn);
