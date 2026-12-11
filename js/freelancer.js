@@ -525,21 +525,57 @@ function fViewNegotiate(id) {
       <div class="fg"><label>Message to Client</label><input id="neg-msg-${escapeHtml(p.id)}" placeholder="I can complete this at the revised price..."/></div>
       <button class="btn btn-green-btn btn-sm" style="margin-top:4px;" onclick="closeModal();showToast('Accepted at original terms!','ok','')">Accept Original Terms</button>
     </div>`;
-  showModal(p.title, bodyHtml, () => { sendCounter(p.id); });
-  document.getElementById('modal-confirm').textContent = 'Send Counter-Offer';
+  showModal(p.title, bodyHtml, () => {});
+  const confirm = document.getElementById('modal-confirm');
+  confirm.textContent = 'Send Counter-Offer';
+  // Keep this form open until validated; other modal flows are unchanged.
+  const action = async () => {
+    if (confirm.disabled) return;
+    confirm.disabled = true;
+    try {
+      const result = await sendCounter(p.id);
+      if (confirm.onclick === action && result === true) closeModal();
+    } finally {
+      if (confirm.onclick === action) confirm.disabled = false;
+    }
+  };
+  confirm.onclick = action;
 }
 
-function sendCounter(id) {
-  const price = document.getElementById('neg-price-' + id)?.value, date = document.getElementById('neg-date-' + id)?.value;
-  if (axParseProjectBudget(price) === null || !axValidProjectDeadline(date)) { showToast('Enter a positive whole-rupee budget and a valid deadline, today or later.', 'err', ''); return; }
-
-  const proj = DB.projects().find(x => x.id === id);
-  if (proj) {
-    const msg = `[NEGOTIATION_REQ]|${proj.id}|${price}|${date}|${document.getElementById('neg-msg-' + id)?.value}`;
-    sendMsg(CU.id, proj.creatorId, null, null, msg);
+const axPendingNegotiationMessages = new Set();
+async function sendCounter(id) {
+  const price = axParseProjectBudget(document.getElementById('neg-price-' + id)?.value);
+  const date = document.getElementById('neg-date-' + id)?.value;
+  if (price === null || !axValidProjectDeadline(date)) {
+    showToast('Enter a positive whole-rupee budget and a valid deadline, today or later.', 'err', ''); return false;
   }
-
-  showToast(`Counter-offer sent: ₹${fmt(price)}`, 'ok', '');
+  const proj = DB.projects().find(x => x.id === id);
+  if (!supaClient || !CU?.id || CU.role !== 'freelancer' || !proj || proj.freelancerId !== CU.id || proj.status !== 'ongoing' || !proj.creatorId) {
+    showToast('This project is not available for negotiation.', 'err', ''); return false;
+  }
+  const account = CU.id, epoch = window._accountSessionEpoch || 0;
+  const current = () => CU?.id === account && (window._accountSessionEpoch || 0) === epoch;
+  const key = JSON.stringify([account, epoch, id, 'counter']);
+  if (axPendingNegotiationMessages.has(key)) return false;
+  axPendingNegotiationMessages.add(key);
+  try {
+    const note = document.getElementById('neg-msg-' + id)?.value || '';
+    const msg = `[NEGOTIATION_REQ]|${proj.id}|${price}|${date}|${note}`;
+    const result = await sendMsg(account, proj.creatorId, null, null, msg);
+    if (!current()) return false;
+    if (result?.ok === true) {
+      showToast(`Counter-offer sent: ₹${fmt(price)}`, 'ok', ''); return true;
+    }
+    if (result?.id) {
+      showToast('Offer not confirmed. Open the creator chat and Retry that message instead of sending another.', 'err', '');
+      return true; // close form; the existing chat outbox owns retry of this message ID
+    }
+    showToast('Counter-offer not sent. Please try again.', 'err', '');
+    return false;
+  } catch (_) {
+    if (current()) showToast('Offer could not be confirmed. Check the creator chat before retrying.', 'err', '');
+    return false;
+  } finally { axPendingNegotiationMessages.delete(key); }
 }
 
 async function acceptNegotiation(btn, projectId, newPrice, newDate, otherId) {
@@ -567,10 +603,11 @@ async function acceptNegotiation(btn, projectId, newPrice, newDate, otherId) {
     if (data?.id !== projectId || data.budget !== budget || data.deadline !== newDate) throw Error('Project update not confirmed.');
     saved = true;
     DB.saveProjects(DB.projects().map(x => x.id === projectId ? { ...x, budget: data.budget, deadline: data.deadline } : x));
-    try { await sendMsg(account, otherId, null, null, `✅ Offer Accepted! New budget: ₹${fmt(budget)} by ${fmtDate(newDate)}.`); }
-    catch (_) { if (current()) showToast('Terms saved, but acceptance message could not be sent.', 'err', ''); }
+    let noticeConfirmed = false;
+    try { noticeConfirmed = (await sendMsg(account, otherId, null, null, `✅ Offer Accepted! New budget: ₹${fmt(budget)} by ${fmtDate(newDate)}.`))?.ok === true; }
+    catch (_) { /* project terms are already confirmed */ }
     if (!current()) return;
-    showToast('Budget & deadline updated!', 'ok');
+    showToast(noticeConfirmed ? 'Budget & deadline updated!' : 'Budget & deadline saved. Acceptance message not confirmed; check chat.', noticeConfirmed ? 'ok' : 'info');
     if (btn.parentElement) btn.parentElement.innerHTML = '<span style="font-size:0.8rem; color:var(--green); font-weight:600;">Offer Accepted</span>';
   } catch (e) {
     if (current()) showToast('Offer not accepted: ' + (e?.message || 'Try again.'), 'err', '');
@@ -579,15 +616,42 @@ async function acceptNegotiation(btn, projectId, newPrice, newDate, otherId) {
   }
 }
 
-function rejectNegotiation(btn, projectId, otherId) {
-  btn.disabled = true;
-  btn.innerText = "Processing...";
-  if (btn.previousElementSibling) btn.previousElementSibling.style.display = 'none';
-
-  sendMsg(CU.id, otherId, null, null, `❌ Offer Rejected. Let's discuss further.`);
-  showToast('Offer rejected', 'info');
-
-  btn.parentElement.innerHTML = `<span style="font-size:0.8rem; color:var(--red); font-weight:600;">Offer Rejected</span>`;
+async function rejectNegotiation(btn, projectId, otherId) {
+  const p = DB.projects().find(x => x.id === projectId);
+  if (!supaClient || !CU?.id || !p || !btn || btn.disabled ||
+      !((p.creatorId === CU.id && p.freelancerId === otherId) || (p.freelancerId === CU.id && p.creatorId === otherId))) return;
+  const account = CU.id, epoch = window._accountSessionEpoch || 0;
+  const current = () => CU?.id === account && (window._accountSessionEpoch || 0) === epoch;
+  const key = JSON.stringify([account, epoch, projectId, otherId, 'reject']);
+  if (axPendingNegotiationMessages.has(key)) return;
+  axPendingNegotiationMessages.add(key);
+  const original = btn.innerText, sibling = btn.previousElementSibling, previousDisplay = sibling?.style.display;
+  btn.disabled = true; btn.innerText = 'Processing...';
+  if (sibling) sibling.style.display = 'none';
+  let handled = false;
+  try {
+    const result = await sendMsg(account, otherId, null, null, `❌ Offer Rejected. Let's discuss further.`);
+    if (!current()) return;
+    if (result?.ok === true) {
+      handled = true;
+      showToast('Offer rejected', 'info');
+      if (btn.parentElement) btn.parentElement.innerHTML = '<span style="font-size:0.8rem; color:var(--red); font-weight:600;">Offer Rejected</span>';
+    } else if (result?.id) {
+      handled = true;
+      btn.innerText = 'Retry message in chat';
+      showToast('Rejection not confirmed. Retry the existing chat message.', 'err', '');
+    } else {
+      showToast('Rejection not sent. Please try again.', 'err', '');
+    }
+  } catch (_) {
+    if (current()) showToast('Rejection could not be confirmed. Check chat before retrying.', 'err', '');
+  } finally {
+    axPendingNegotiationMessages.delete(key);
+    if (current() && !handled) {
+      btn.disabled = false; btn.innerText = original;
+      if (sibling) sibling.style.display = previousDisplay;
+    }
+  }
 }
 
 function onFinalFileSelect(input, pid) {
