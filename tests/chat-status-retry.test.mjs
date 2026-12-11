@@ -55,5 +55,5 @@ test('retry still uses original UUID and checks server state before insert', () 
 });
 
 test('browser cache bust points to current compact-status chat bundle', () => {
-  assert.match(index, /js\/chat\.js\?v=aalynex-chat-video-retry-20261211/);
+  assert.match(index, /js\/chat\.js\?v=aalynex-payment-revision-20261211/);
 });

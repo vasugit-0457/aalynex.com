@@ -1,15 +1,59 @@
 // Project-Payment-02 REVIEW: requires matching migration and Edge Functions.
 // This changes project checkout only; Premium subscription billing is separate.
+// Pin the exact reviewed pair; a new delivery must be reviewed before checkout.
+function axCheckoutRevisionSnapshot(revision) {
+ if(!revision?.paired||revision.pendingNewPreview||!revision.final?.id||!revision.preview?.id)return null;
+ return {finalId:String(revision.final.id),previewId:String(revision.preview.id),
+  finalKey:revision.final.file_url,previewKey:revision.preview.file_url};
+}
+async function axVerifyCheckoutRevision(project,expected,owns) {
+ const fail=()=>Error('Delivery changed or could not be verified. Open the latest preview in chat before paying.');
+ if(!expected||!owns()||!supaClient)throw fail();
+ const {data:auth,error:authError}=await supaClient.auth.getSession();
+ if(authError||!owns()||auth?.session?.user?.id!==project.creatorId)throw fail();
+ const {data:p,error}=await supaClient.from('projects').select('id,creator_id,freelancer_id,status,edited_uploaded,paid')
+   .eq('id',project.id).eq('creator_id',project.creatorId).maybeSingle();
+ if(error||!owns()||p?.id!==project.id||p.creator_id!==project.creatorId||
+    p.freelancer_id!==project.freelancerId||p.status!=='ongoing'||p.edited_uploaded!==true||p.paid===true)throw fail();
+ if(!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||!/^[0-9a-f-]{36}$/i.test(p.freelancer_id))throw fail();
+ const prefix='users/'+p.freelancer_id+'/projects/'+p.id+'/';
+ const pattern=prefix.replace(/[\\%_]/g,'\\$&')+'%';
+ const messages=[];
+ // Do not silently accept a truncated response as the complete revision history.
+ for(let offset=0;offset<2000;offset+=200){
+   const {data:rows,error:readError}=await supaClient.from('messages').select('id,sender_id,receiver_id,text,file_url,created_at')
+     .eq('sender_id',p.freelancer_id).eq('receiver_id',p.creator_id).like('file_url',pattern)
+     .order('created_at',{ascending:true}).order('id',{ascending:true}).range(offset,offset+199);
+   if(readError||!owns()||!Array.isArray(rows))throw fail();
+   for(const r of rows){
+     if(r.sender_id!==p.freelancer_id||r.receiver_id!==p.creator_id||typeof r.file_url!=='string'||!r.file_url.startsWith(prefix))throw fail();
+     const kind=r.file_url.slice(prefix.length);
+     if(!/^(preview|final)\//.test(kind))continue;
+     const time=Date.parse(r.created_at);
+     if(!Number.isFinite(time)||!r.id)throw fail();
+     messages.push({id:r.id,from:r.sender_id,text:r.text,file_url:r.file_url,time});
+   }
+   if(rows.length<200){
+     const current=axCheckoutRevisionSnapshot(axDeliveryRevision.latest(messages,{id:p.id,freelancerId:p.freelancer_id}));
+     if(!current||!['finalId','previewId','finalKey','previewKey'].every(k=>typeof expected[k]==='string'&&expected[k]===current[k]))throw fail();
+     return current;
+   }
+ }
+ throw fail();
+}
 let _axProjectCheckoutBusy = false;
-async function completePayment() {
+async function completePayment(request = null) {
  if(_axProjectCheckoutBusy)return;
- const p=DB.projects().find(x=>x.id===activeManageProjectId);
+ const p=DB.projects().find(x=>x.id===(request?.projectId||activeManageProjectId));
  if(!p||!CU) {showToast('Project not found or sign-in required','err','');return;}
  const userId=CU.id, projectId=p.id, epoch=window._accountSessionEpoch;
+ if(CU.role!=='creator'||p.creatorId!==userId)return;
+ const startedInChat=!!request;
+ const expected=request?.revision||axCheckoutRevisionSnapshot(axDeliveryRevision.latest(DB.messages()[[userId,p.freelancerId].sort().join('_')]||[],p));
  const owns=()=>CU?.id===userId && window._accountSessionEpoch===epoch;
  const btns=[...document.querySelectorAll('.ax-secure-pay-btn')].filter(x=>x.closest('[data-ax-project-id]')?.getAttribute('data-ax-project-id')===projectId);
  const previous=btns.map(btn=>({btn,label:btn.innerHTML}));
- const reset=()=>{window._axPayStartedInChat=null;_axProjectCheckoutBusy=false;if(owns())for(const {btn,label} of previous){if(btn.isConnected){btn.disabled=false;btn.removeAttribute('aria-busy');btn.innerHTML=label;}}};
+ const reset=()=>{_axProjectCheckoutBusy=false;if(owns())for(const {btn,label} of previous){if(btn.isConnected){btn.disabled=false;btn.removeAttribute('aria-busy');btn.innerHTML=label;}}};
  async function call(name,body) {
   const {data:{session},error:sessionError}=await supaClient.auth.getSession();
   if(sessionError||!owns()||!session||session.user.id!==userId) throw new Error('Account changed. Sign in with the paying account; do not pay again.');
@@ -42,7 +86,7 @@ async function completePayment() {
   if(state.projectId!==projectId)throw new Error('Payment proof project mismatch');
   if(state.verified===true||state.paid===true){
    if(state.downloadUnlocked===true){
-    if(window._axPayStartedInChat===projectId && typeof axCheckVerifiedChatPayment==='function')
+    if(startedInChat && typeof axCheckVerifiedChatPayment==='function')
       await axCheckVerifiedChatPayment(projectId);
     showToast('Payment already verified. Original download is available.','ok','');
    }else showToast('Existing payment is awaiting verification. Do not pay again.','info','');
@@ -54,8 +98,8 @@ async function completePayment() {
   if(recovery.project_id!==projectId)throw new Error('Recovery project mismatch');
   if(recovery.status==='verified'){
    await syncFromSupabase(CU);if(!owns()){reset();return;}
-   if(window._axPayStartedInChat===projectId){
-     window._axPayStartedInChat=null;
+   if(startedInChat){
+     
      if(typeof axCheckVerifiedChatPayment==='function') await axCheckVerifiedChatPayment(projectId);
    } else {activeManageProjectId=projectId;wfStep=7;renderC('new');}
    showToast('Existing payment verified. No new charge created.','ok','');reset();return;
@@ -66,9 +110,12 @@ async function completePayment() {
   const readiness=await call('project-billing-readiness-v1',{projectId});
   if(readiness.projectId!==projectId||readiness.canStartCheckout!==true)
     throw new Error(typeof axBillingText==='function'?axBillingText(readiness.status):'Live project billing review required.');
+  await axVerifyCheckoutRevision(p,expected,owns);
   const order=await call('project-order-v2',{projectId});
   if(!owns()){reset();return;}
   if(order.project_id!==projectId||!/^order_[A-Za-z0-9]+$/.test(order.id||'')||!/^rzp_live_/.test(order.key_id||'')||!Number.isSafeInteger(order.amount)||order.amount<=0||order.currency!=='INR') throw new Error('Invalid server checkout response');
+  // A new revision may have arrived while the order was prepared. Do not open checkout.
+  await axVerifyCheckoutRevision(p,expected,owns);
   if(typeof window.Razorpay!=='function')throw new Error('Razorpay Checkout failed to load. Reload the secure site before trying again.');
   const rzp=new window.Razorpay({
    key:order.key_id, amount:order.amount, currency:order.currency, order_id:order.id,
@@ -86,8 +133,8 @@ async function completePayment() {
        throw new Error('Payment accepted but final unlock still needs server reconciliation. Do not pay again.');
      await syncFromSupabase(CU);
      if(!owns()) return;
-     if(window._axPayStartedInChat===projectId){
-     window._axPayStartedInChat=null;
+     if(startedInChat){
+     
      if(typeof axCheckVerifiedChatPayment==='function') await axCheckVerifiedChatPayment(projectId);
    } else {activeManageProjectId=projectId;wfStep=7;renderC('new');}
      showToast('Payment verified. Your original video can now be downloaded.','ok','');

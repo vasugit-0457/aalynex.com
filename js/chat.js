@@ -903,6 +903,9 @@ async function axCheckVerifiedChatPayment(projectId,silent=false){
 // PROJECT_PAYMENTS_ENABLED flag, payment proof, or signature verification.
 async function axPayInChat(projectId, finalMessageId = null) {
   if (!CU || CU.role !== 'creator' || !supaClient) { showToast('Creator sign-in required.','err',''); return; }
+  if(typeof _axProjectCheckoutBusy !== 'undefined' && _axProjectCheckoutBusy)return;
+  const account=CU.id, epoch=window._accountSessionEpoch, peer=currentChatUserId;
+  const owns=()=>CU?.id===account&&window._accountSessionEpoch===epoch&&currentChatUserId===peer;
   const p = DB.projects().find(x => String(x.id) === String(projectId));
   if (!p || String(p.creatorId) !== String(CU.id) || !p.editedUploaded) {
     showToast('Verified project delivery is required before payment.','err',''); return;
@@ -916,20 +919,23 @@ async function axPayInChat(projectId, finalMessageId = null) {
     showToast('Latest final needs its own matching watermarked preview. Payment was not started.','err','');
     return;
   }
+  const revision=axCheckoutRevisionSnapshot(latest);
+  if(!revision)return;
   // Fresh server proof must be checked BEFORE any new order, even if the local
   // project cache still says unpaid. Server recovery is the second guard.
   const payment=await axCheckVerifiedChatPayment(String(projectId),true);
+  if(!owns())return;
   if(!payment){showToast('Could not verify existing payments. No new charge started.','err','');return;}
   if(payment.paid||payment.verified||payment.unlocked){showToast('Already paid. Use Download Original Video in chat.','ok','');return;}
   const readiness=axBillingReady.get(axBillingKey(projectId));
   if(!readiness||readiness.canStartCheckout!==true){
     await axRefreshBillingStatus(projectId);
+    if(!owns())return;
     const latest=axBillingReady.get(axBillingKey(projectId));
     if(!latest?.canStartCheckout){showToast(axBillingText(latest?.status),'err','');return;}
   }
-  activeManageProjectId = String(projectId);
-  window._axPayStartedInChat = String(projectId);
-  await completePayment();
+  if(!owns()||_axProjectCheckoutBusy)return;
+  await completePayment({projectId:String(projectId),revision});
 }
 
 function triggerApproveAndPay(projectId) {
