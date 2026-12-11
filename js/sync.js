@@ -51,6 +51,7 @@ async function syncFromSupabase(u, opts = {}) {
           skills: p.skills || [],
           portfolio_links: p.portfolio_links || {},
           resume_url: p.resume_url || '',
+          resume_shared_with_creators: p.resume_shared_with_creators === true,
           photo_url: p.photo_url || '',
           upi_id: p.upi_id || '',
           bank_account_name: p.bank_account_name || '',

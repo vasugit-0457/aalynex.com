@@ -526,7 +526,7 @@ async function viewFreelancerPortfolio(freelancerId) {
           ${links.instagram ? `<a href="${safeUrl(links.instagram)}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs" style="text-decoration:none;">Instagram</a>` : ''}
           ${links.youtube ? `<a href="${safeUrl(links.youtube)}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs" style="text-decoration:none;">YouTube</a>` : ''}
           ${links.video_link ? `<a href="${safeUrl(links.video_link)}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs" style="text-decoration:none;">Work Video</a>` : ''}
-          ${profile.resume_url ? `<a href="${safeUrl(profile.resume_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-xs" style="text-decoration:none;">View Resume</a>` : ''}
+          ${profile.resume_shared_with_creators === true && axResumeObjectPath(profile.resume_url, profile.id) ? `<button type="button" class="btn btn-primary btn-xs" data-app-click="${appEvent("axOpenResume", [String(profile.id)])}">View Resume</button>` : ''}
         </div>
       </div>`;
 
