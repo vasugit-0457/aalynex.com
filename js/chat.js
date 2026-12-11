@@ -690,8 +690,9 @@ async function handleChatUpload(input, myId, otherId) {
     const mime = file.type || 'application/octet-stream';
     const projectId = projects[0].id;
     showToast('Uploading video attachment...', 'info');
+    const writeOnce=AX_PROJECT_WRITE_ONCE;
     const response = await axChatWait(e,supaClient.functions.invoke('project-media-v2', {
-      body:{action:'upload',kind:'chat',projectId,fileName:file.name,fileType:mime,size:file.size}
+      body:axProjectUploadRequest({action:'upload',kind:'chat',projectId,fileName:file.name,fileType:mime,size:file.size},writeOnce)
     }));
     const fileKey = response.data?.key;
     const scope = typeof fileKey === 'string' && fileKey.match(/\/projects\/([A-Za-z0-9_-]+)\/chat\//);
@@ -702,8 +703,7 @@ async function handleChatUpload(input, myId, otherId) {
     // Do not use the message ACK timeout for potentially large video PUTs.
     const controller = new AbortController(); e.controller = controller;
     try {
-      const upload = await fetch(response.data.uploadUrl,{method:'PUT',body:file,headers:{'Content-Type':mime},signal:controller.signal});
-      if (!upload.ok) throw Error('S3 upload failed.');
+      await axProjectUploadPut(response.data,file,mime,writeOnce,controller.signal);
     } finally { if (e.controller === controller) e.controller = null; }
     if (!owner.owns() || e.cancelled) return;
     e.fileUrl = fileKey; e.status = 'sending'; e.time = Date.now();

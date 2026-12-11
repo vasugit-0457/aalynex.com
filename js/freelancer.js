@@ -668,12 +668,12 @@ async function axUploadScopedFinal(file, projectId) {
   if(!supaClient)throw Error('Sign in required.');
   if(file.size>5*1024*1024*1024)throw Error('Files above 5 GB need the verified multipart uploader. Please contact support.');
   const mime=file.type||'video/mp4';
+  const writeOnce=AX_PROJECT_WRITE_ONCE;
   const {data,error}=await supaClient.functions.invoke('project-media-v2',{
-    body:{action:'upload',projectId,kind:'final',fileName:file.name,fileType:mime,size:file.size}
+    body:axProjectUploadRequest({action:'upload',projectId,kind:'final',fileName:file.name,fileType:mime,size:file.size},writeOnce)
   });
   if(error||!data?.uploadUrl||!data?.key)throw Error('Could not create protected S3 upload URL.');
-  const put=await fetch(data.uploadUrl,{method:'PUT',body:file,headers:{'Content-Type':mime}});
-  if(!put.ok)throw Error('Secure S3 upload failed ('+put.status+').');
+  await axProjectUploadPut(data,file,mime,writeOnce);
   return data.key;
 }
 
@@ -736,10 +736,10 @@ async function axMakeSafePreview(file, projectTitle) {
 }
 async function axUploadScopedPreview(file, projectId) {
   if (!supaClient)throw Error('Sign in required');
-  const {data,error}=await supaClient.functions.invoke('project-media-v2',{body:{action:'upload',projectId,kind:'preview',fileName:file.name,fileType:file.type,size:file.size}});
+  const writeOnce=AX_PROJECT_WRITE_ONCE;
+  const {data,error}=await supaClient.functions.invoke('project-media-v2',{body:axProjectUploadRequest({action:'upload',projectId,kind:'preview',fileName:file.name,fileType:file.type,size:file.size},writeOnce)});
   if(error||!data?.uploadUrl||!data?.key)throw Error('Secure preview upload authorization failed');
-  const put=await fetch(data.uploadUrl,{method:'PUT',body:file,headers:{'Content-Type':file.type}});
-  if(!put.ok)throw Error('Secure preview upload failed');
+  await axProjectUploadPut(data,file,file.type,writeOnce);
   return data.key;
 }
 
@@ -769,8 +769,9 @@ async function axFinalCheckProject(d) {
 async function axFinalUploadObject(d,file,kind) {
   await axFinalCheckProject(d);
   const mime=file.type||(kind==='final'?'video/mp4':'video/webm');
+  const writeOnce=AX_PROJECT_WRITE_ONCE;
   const {data,error}=await axChatWait(d,supaClient.functions.invoke('project-media-v2',{
-    body:{action:'upload',projectId:d.pid,kind,fileName:file.name,fileType:mime,size:file.size}
+    body:axProjectUploadRequest({action:'upload',projectId:d.pid,kind,fileName:file.name,fileType:mime,size:file.size},writeOnce)
   }));
   axFinalAssert(d);
   const prefix='users/'+d.myId+'/projects/'+d.pid+'/'+kind+'/';
@@ -781,9 +782,8 @@ async function axFinalUploadObject(d,file,kind) {
   axFinalAssert(d);
   const controller=new AbortController();d.controller=controller;
   try {
-    const put=await fetch(data.uploadUrl,{method:'PUT',body:file,headers:{'Content-Type':mime},signal:controller.signal});
+    await axProjectUploadPut(data,file,mime,writeOnce,controller.signal);
     axFinalAssert(d);
-    if(!put.ok)throw Error('Secure '+kind+' upload failed ('+put.status+').');
     return data.key;
   } finally {if(d.controller===controller)d.controller=null;}
 }

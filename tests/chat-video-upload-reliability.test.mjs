@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import {readFileSync} from 'node:fs';
 const s=readFileSync(new URL('../js/chat.js',import.meta.url),'utf8');
+const uploadHelper=readFileSync(new URL('../js/ax-project-upload.js',import.meta.url),'utf8');
 const source=s.slice(s.indexOf('const axChatOutbox='),s.indexOf('// Dedicated UUID-only action'))+'\n'+s.slice(s.indexOf('async function handleChatUpload('),s.indexOf('/* ── REVISION'));
 
 const owner='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',other='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',mid='cccccccc-cccc-4ccc-8ccc-cccccccccccc',cid='dddddddd-dddd-4ddd-8ddd-dddddddddddd';
@@ -10,11 +11,11 @@ function fixture(opts={}){
  const CU={id:owner},window={_accountSessionEpoch:1}, state={puts:0,signs:0,inserts:0,reads:0,toasts:[],rows:[],writes:0,payloads:[]};
  let messages={},chat=other;
  const DB={projects:()=>opts.projects||[{id:'p1',creatorId:owner,freelancerId:other,status:'ongoing'}],messages:()=>messages,saveMessages:x=>{messages=x;state.writes++}};
- const client=opts.offline?null:{auth:{getSession:async()=>({data:{session:{user:{id:opts.session||owner}}}})},functions:{invoke:async(name,args)=>{state.signs++;check(name==='project-media-v2'&&args.body.kind==='chat'&&args.body.projectId==='p1','wrong signer scope');return opts.sign?opts.sign(window):{data:{key:fileKey,uploadUrl:'https://storage.example/upload'}}}},from(table){
+ const client=opts.offline?null:{auth:{getSession:async()=>({data:{session:{user:{id:opts.session||owner}}}})},functions:{invoke:async(name,args)=>{state.signs++;check(name==='project-media-v2'&&args.body.kind==='chat'&&args.body.projectId==='p1','wrong signer scope');check(!!args.body.writeOnce===!!opts.writeOnce,'mode');return opts.sign?opts.sign(window):{data:{key:fileKey,uploadUrl:'https://storage.example/upload'+(opts.writeOnce?'?X-Amz-SignedHeaders=host%3Bif-none-match':''),...(opts.writeOnce?{uploadHeaders:{'If-None-Match':'*'}}:{})}}}},from(table){
  let payload;const q={select(){return q},eq(){return q},insert(x){payload=x;state.inserts++;state.payloads.push(x);return q},async maybeSingle(){if(table==='conversations')return {data:{id:cid}};state.reads++;return {data:state.rows.find(r=>r.id===mid)||null}},async single(){if(opts.insert)return opts.insert(payload,state,window);const r={...payload,created_at:'2026-12-11T00:00:00Z'};state.rows.push(r);return {data:r}}};return q;}};
  const doc={getElementById:()=>null};
- const fetch=async(url,options)=>{state.puts++;check(options.method==='PUT'&&options.body.name==='video.mp4','wrong PUT');return opts.put?opts.put(window):{ok:true}};
- const build=new Function('CU','window','DB','supaClient','document','fetch','crypto','renderedMessageIds','showToast','setTimeout','clearTimeout','AbortController','currentChatUserId',source+'\nreturn {handleChatUpload,retryChatMessage,axChatSameRow,axChatMergeMessages,axChatOutbox,setChat:x=>currentChatUserId=x};');
+ const fetch=async(url,options)=>{state.puts++;check(options.method==='PUT'&&options.body.name==='video.mp4','wrong PUT');check((options.headers['If-None-Match']==='*')===!!opts.writeOnce,'conditional header');return opts.put?opts.put(window):{ok:true}};
+ const build=new Function('CU','window','DB','supaClient','document','fetch','crypto','renderedMessageIds','showToast','setTimeout','clearTimeout','AbortController','currentChatUserId',(opts.writeOnce?uploadHelper.replace('AX_PROJECT_WRITE_ONCE = false','AX_PROJECT_WRITE_ONCE = true'):uploadHelper)+'\n'+source+'\nreturn {handleChatUpload,retryChatMessage,axChatSameRow,axChatMergeMessages,axChatOutbox,setChat:x=>currentChatUserId=x};');
  const f=build(CU,window,DB,client,doc,fetch,{randomUUID:()=>mid},new Set(),(m,t)=>state.toasts.push([m,t]),()=>1,()=>{},class{constructor(){this.signal={}}abort(){}},chat);
  const input=()=>({files:[{name:'video.mp4',size:100,type:'video/mp4',lastModified:1}],value:'selected'});
  return {...f,CU,window,state,DB,input};
@@ -34,4 +35,8 @@ const cases=[
  ['invalid size or wrong selected conversation does not upload',async()=>{const f=fixture();const input=f.input();input.files[0].size=0;await f.handleChatUpload(input,owner,other);f.setChat('different');await f.handleChatUpload(f.input(),owner,other);check(f.state.signs===0&&!success(f),'invalid input');}]
 ];
 
+cases.push(
+ ['enabled write-once chat sends with signed condition',async()=>{const f=fixture({writeOnce:true});await f.handleChatUpload(f.input(),owner,other);check(success(f)&&f.state.puts===1&&f.state.inserts===1,'conditional chat');}],
+ ['conditional rejection does not publish or downgrade; manual retry signs again',async()=>{let reject=true;const f=fixture({writeOnce:true,put:()=>({ok:!reject,status:reject?412:200})});await f.handleChatUpload(f.input(),owner,other);check(!success(f)&&f.state.puts===1&&f.state.inserts===0&&f.axChatOutbox.size===0,'reject');reject=false;await f.handleChatUpload(f.input(),owner,other);check(success(f)&&f.state.signs===2&&f.state.puts===2&&f.state.inserts===1,'retry');}]
+);
 for(const [name,fn] of cases)test(name,fn);
