@@ -21,7 +21,7 @@ function axEnsureOpenMarketRealtime(user) {
   axMarketSubscriberId = user.id;
   axMarketNoticeIds.clear();
   const subscribedId = user.id,epoch=window._accountSessionEpoch||0;
-  axMarketChannel = supaClient.channel('ax-market-' + subscribedId)
+  axMarketChannel = supaClient.channel('ax-market-' + subscribedId + '-' + epoch)
     .on('postgres_changes', {
       event: '*', schema: 'public', table: 'projects', filter: 'open_market=eq.true'
     }, async payload => {
