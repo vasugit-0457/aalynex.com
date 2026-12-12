@@ -1406,7 +1406,7 @@ async function uploadProfilePhoto(input) {
   const { account, role, current } = task;
   try {
     const types = { 'image/jpeg':'jpg', 'image/png':'png', 'image/webp':'webp', 'image/gif':'gif', 'image/avif':'avif' };
-    const ext = types[file.type];
+    const ext = Object.prototype.hasOwnProperty.call(types, file.type) ? types[file.type] : null;
     if (!ext || !Number.isFinite(file.size) || file.size <= 0 || file.size > 10 * 1024 * 1024) throw Error('Choose a JPG, PNG, WebP, GIF or AVIF image up to 10 MB.');
     showToast('Uploading profile photo...', 'info', '');
     const path = account + '/' + Date.now() + '_' + crypto.randomUUID() + '.' + ext;
