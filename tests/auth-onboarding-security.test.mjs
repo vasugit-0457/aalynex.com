@@ -69,12 +69,13 @@ function fixture(options = {}) {
   const client = {
     auth: {
       async getUser(){return {data:{user:state.user},error:null};},
+      async getSession(){return {data:{session:state.user?{user:state.user,access_token:'synthetic-session'}:null},error:null};},
       async signInWithOtp(request){state.otpRequests.push(request);return {error:null};},
       async verifyOtp(request) {
         state.verifies.push(request);
         if (state.verifyError) return {data:{user:null},error:{message:'Invalid OTP'}};
         if (!state.user) state.user={id:ME,email:EMAIL,email_confirmed_at:'2026-11-18T00:00:00Z'};
-        return {data:{user:state.user},error:null};
+        return {data:{user:state.user,session:{user:state.user,access_token:'synthetic-session'}},error:null};
       },
       async updateUser(update){
         state.passwordSaves.push(update);
