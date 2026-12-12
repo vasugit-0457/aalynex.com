@@ -282,8 +282,10 @@ async function axGetConfirmedLegacyLink(messageId) {
   const id=String(messageId||'');
   if(axLegacyLinks.has(id))return axLegacyLinks.get(id);
   if(!supaClient||!CU)return null;
+  const owner=axChatOwner(CU.id);
   const {data,error}=await supaClient.functions.invoke('project-media-v2',
     {body:{action:'resolve_legacy',messageId:id}});
+  if(!owner.owns())return null;
   const link=!error&&data?.confirmed===true&&String(data.messageId)===id&&
     typeof data.projectId==='string'?{projectId:data.projectId,projectTitle:String(data.projectTitle||'')}:null;
   axLegacyLinks.set(id,link);
@@ -292,8 +294,10 @@ async function axGetConfirmedLegacyLink(messageId) {
 function axQueueLegacyLookup(messageId){
   const id=String(messageId||'');
   if(axLegacyLinks.has(id)||axLegacyPending.has(id)||!supaClient||!CU)return;
+  const owner=axChatOwner(CU.id);
   axLegacyPending.add(id);
-  void axGetConfirmedLegacyLink(id).catch(()=>{axLegacyLinks.set(id,null);}).finally(()=>{
+  void axGetConfirmedLegacyLink(id).catch(()=>{if(owner.owns())axLegacyLinks.set(id,null);}).finally(()=>{
+    if(!owner.owns())return;
     axLegacyPending.delete(id);
     const box=document.getElementById('chat-msgs-el');
     if(!box||!currentChatUserId||!CU)return;
@@ -981,17 +985,27 @@ async function getOrCreateConversation(userId1, userId2) {
 
 let _subLock = false;
 let _pendingSub = null;
+let axSubscriptionGeneration=0;
+function axClearChatSession(){
+  ++axSubscriptionGeneration;_pendingSub=null;_subLock=false;
+  axChatPrune();axLegacyLinks.clear();axLegacyPending.clear();
+  axBillingReady.clear();axVerifiedChatPayments.clear();
+  if(axOfferStatusTimer!==null)clearTimeout(axOfferStatusTimer);
+  axOfferStatusTimer=null;
+}
 
 async function subscribeToConversation(conversationId, otherUserId) {
-  if (!supaClient || !conversationId) return;
+  if (!supaClient || !conversationId || !CU) return;
   if (currentConversationId === conversationId && currentChatChannel) return;
 
   _pendingSub = { conversationId, otherUserId };
   if (_subLock) return;
 
   _subLock = true;
+  const generation=axSubscriptionGeneration,owner=axChatOwner(CU.id);
+  const owns=()=>owner.owns()&&generation===axSubscriptionGeneration;
   try {
-    while (_pendingSub) {
+    while (_pendingSub&&owns()) {
       const { conversationId: cid, otherUserId: oid } = _pendingSub;
       _pendingSub = null;
 
@@ -1005,6 +1019,7 @@ async function subscribeToConversation(conversationId, otherUserId) {
         try { await supaClient.removeChannel(old); } catch (e) {}
       }
 
+      if(!owns())return;
       currentConversationId = cid;
 
       // Build new channel and WAIT for SUBSCRIBED
@@ -1021,10 +1036,11 @@ async function subscribeToConversation(conversationId, otherUserId) {
               filter: `conversation_id=eq.${cid}`
             },
             async (payload) => {
-              await handleIncomingRealtimeMessage(payload, oid);
+              if(owns()&&currentConversationId===cid)await handleIncomingRealtimeMessage(payload, oid);
             }
           )
           .subscribe((status) => {
+            if(!owns()||currentConversationId!==cid){try{Promise.resolve(supaClient.removeChannel(ch)).catch(()=>{});}catch(_){}resolve();return;}
             console.log(`[Chat] ${channelName} → ${status}`);
             if (status === 'SUBSCRIBED') {
               currentChatChannel = ch;
@@ -1035,13 +1051,14 @@ async function subscribeToConversation(conversationId, otherUserId) {
             }
           });
 
-        // Safety timeout — never hang forever
+        // Track immediately so logout removes even a connecting channel.
+        currentChatChannel=ch;
         setTimeout(resolve, 6000);
       });
     }
   } finally {
-    _subLock = false;
-    if (window.axChatV2?.enabled && currentConversationId && currentChatUserId) {
+    if(owns())_subLock = false;
+    if (owns()&&window.axChatV2?.enabled && currentConversationId && currentChatUserId) {
       try { window.axChatV2.onConversation(currentConversationId, currentChatUserId); } catch (_) {}
     }
   }
@@ -1049,7 +1066,8 @@ async function subscribeToConversation(conversationId, otherUserId) {
 
 async function handleIncomingRealtimeMessage(payload, otherUserId) {
   const newMsg = payload.new;
-  if (!newMsg?.id) return;
+  if (!newMsg?.id||!CU) return;
+  if(!((newMsg.sender_id===CU.id&&newMsg.receiver_id===otherUserId)||(newMsg.sender_id===otherUserId&&newMsg.receiver_id===CU.id)))return;
   if (newMsg.sender_id === CU.id) {
     if(axChatObserveRow(newMsg)){const e=axChatOutbox.get(newMsg.id);axChatConfirm(e,newMsg);}
     return;
