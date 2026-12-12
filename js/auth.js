@@ -220,8 +220,9 @@ function showVerifiedSignupRecovery(user) {
   return true;
 }
 
+let _loginBusy=false;
 async function doLogin() {
-  if(axResetBlocksAuth())return;
+  if(_loginBusy||_signupBusy||axResetBlocksAuth())return;
   const email = document.getElementById('login-email').value.trim();
   const pw = document.getElementById('login-pw').value;
   const errEl = document.getElementById('login-err');
@@ -250,6 +251,7 @@ async function doLogin() {
     return;
   }
 
+  _loginBusy=true;
   try {
     const { data, error } = await supaClient.auth.signInWithPassword({ email, password: pw });
 
@@ -310,12 +312,12 @@ async function doLogin() {
   } catch (e) {
     console.warn('Login error', e);
     loginFail('Login failed. Please check your connection and try again.');
-  }
+  }finally{_loginBusy=false;}
 }
 
 // Initial step: create an OTP challenge; never mark the account ready yet.
 async function doSignup() {
-  if (_signupBusy||axResetBlocksAuth()) return;
+  if (_signupBusy||_loginBusy||axResetBlocksAuth()) return;
   const errEl = document.getElementById('signup-err');
   errEl.style.display = 'none';
   let fields;
@@ -451,7 +453,7 @@ async function axFinishVerifiedSignup() {
 }
 
 async function doSignupVerifyOTP() {
-  if (_signupBusy||axResetBlocksAuth()) return;
+  if (_signupBusy||_loginBusy||axResetBlocksAuth()) return;
   const errEl = document.getElementById('signup-err');
   errEl.style.display = 'none';
   if (_signupStage !== 'verified') {
@@ -774,7 +776,8 @@ async function resendResetOTP() {
   }
 }
 async function doForgotPassword() {
-  if(axResetBlocksAuth()||_signupBusy)return;
+  if(axResetBlocksAuth()||_signupBusy||_loginBusy)return;
+  if(typeof CU!=='undefined'&&CU){showToast('Log out before resetting a password.','info','');return;}
   const email = document.getElementById('login-email').value.trim().toLowerCase();
   const errEl = document.getElementById('login-err');
   errEl.style.display = 'none';
