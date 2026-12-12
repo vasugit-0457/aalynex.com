@@ -116,14 +116,19 @@ function showToast(msg, type = 'ok', icon = '') {
   setTimeout(() => { t.classList.add('hide'); setTimeout(() => t.remove(), 300); }, 3200);
 }
 function showModal(title, bodyHtml, onConfirm) {
+  if(typeof axBeforeResetModalClose==='function'&&!axBeforeResetModalClose())return false;
   document.getElementById('modal-title').textContent = title;
   document.getElementById('modal-body').innerHTML = bodyHtml;
   document.getElementById('modal-bg').classList.add('show');
   const cb = document.getElementById('modal-confirm');
   cb.textContent = 'Confirm';
-  cb.onclick = () => { closeModal(); onConfirm(); };
+  cb.onclick = () => { if(closeModal()!==false)onConfirm(); };
 }
-function closeModal() { document.getElementById('modal-bg').classList.remove('show'); }
+function closeModal() {
+  if(typeof axBeforeResetModalClose==='function'&&!axBeforeResetModalClose())return false;
+  document.getElementById('modal-bg').classList.remove('show');
+  return true;
+}
 /* ── ROUTER RACE GUARD ──
    Every nav click fires an async syncFromSupabase() whose .then() re-renders the
    page that was captured at click time. When you click fast, a slower earlier
@@ -208,6 +213,7 @@ window.addEventListener('offline', function () {
 function showScreen(id) {
   var prev = document.querySelector('.screen.active');
   var fromAuth = prev && prev.id === 'screen-auth';
+  if(fromAuth&&id!=='screen-auth'&&typeof axResetBlocksAuth==='function'&&axResetBlocksAuth()&&closeModal()===false)return;
   var toDash = (id === 'screen-creator' || id === 'screen-freelancer');
   // The curtain must go UP FIRST, before the new screen is revealed,
   // otherwise the login page paints for a moment and the logo arrives
@@ -232,7 +238,7 @@ function showScreen(id) {
 function goHome(e) {
   if (e) { if (e.preventDefault) e.preventDefault(); if (e.stopPropagation) e.stopPropagation(); }
   try { if (typeof closeTeamModal === 'function') closeTeamModal(); } catch (err) {}
-  try { if (typeof closeModal === 'function') closeModal(); } catch (err) {}
+  try { if (typeof closeModal === 'function'&&closeModal()===false)return false; } catch (err) {}
   try { closeSidebar('creator'); } catch (err) {}
   try { closeSidebar('freelancer'); } catch (err) {}
   document.body.style.overflow = '';

@@ -6,6 +6,7 @@
 /* ── INIT ── */
 async function axRestoreVerifiedSession() {
   if (!supaClient) return false;
+  try{if(window.sessionStorage.getItem('ax-reset-pending')==='1')return false;}catch(_){}
   const epoch=window._accountSessionEpoch||0;
   const current=()=>!CU&&(window._accountSessionEpoch||0)===epoch;
   try {

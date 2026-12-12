@@ -220,7 +220,9 @@ function showVerifiedSignupRecovery(user) {
   return true;
 }
 
+let _loginBusy=false;
 async function doLogin() {
+  if(_loginBusy||_signupBusy||axResetBlocksAuth())return;
   const email = document.getElementById('login-email').value.trim();
   const pw = document.getElementById('login-pw').value;
   const errEl = document.getElementById('login-err');
@@ -249,6 +251,7 @@ async function doLogin() {
     return;
   }
 
+  _loginBusy=true;
   try {
     const { data, error } = await supaClient.auth.signInWithPassword({ email, password: pw });
 
@@ -303,17 +306,18 @@ async function doLogin() {
     };
 
     setBtn('login-btn', false);
+    axResetRestoreMarker(false);
     loginSuccess(u);
     showToast(`Welcome back, ${u.name.split(' ')[0]}!`, 'ok', '👋');
   } catch (e) {
     console.warn('Login error', e);
     loginFail('Login failed. Please check your connection and try again.');
-  }
+  }finally{_loginBusy=false;}
 }
 
 // Initial step: create an OTP challenge; never mark the account ready yet.
 async function doSignup() {
-  if (_signupBusy) return;
+  if (_signupBusy||_loginBusy||axResetBlocksAuth()) return;
   const errEl = document.getElementById('signup-err');
   errEl.style.display = 'none';
   let fields;
@@ -443,12 +447,13 @@ async function axFinishVerifiedSignup() {
   if (!users.find(x => x.id === u.id)) users.push({ ...u });
   DB.saveUsers(users);
   _resetSignupForm();
+  axResetRestoreMarker(false);
   loginSuccess(u);
   showToast('Your Aalynex account is ready!', 'ok', '');
 }
 
 async function doSignupVerifyOTP() {
-  if (_signupBusy) return;
+  if (_signupBusy||_loginBusy||axResetBlocksAuth()) return;
   const errEl = document.getElementById('signup-err');
   errEl.style.display = 'none';
   if (_signupStage !== 'verified') {
@@ -680,6 +685,56 @@ let _resetBusy = false;
 let _resetResendUntil = 0;
 let _resetResendTicker = null;
 let _resetResendBusy = false;
+let _resetRequestBusy=false;
+let _resetToken=null;
+let _resetVerifiedUntil=0;
+let _resetCleanupBusy=false;
+function axResetRestoreMarker(active){
+  try{if(active)window.sessionStorage.setItem('ax-reset-pending','1');else window.sessionStorage.removeItem('ax-reset-pending');}catch(_){}
+}
+function axResetBlocksAuth(){
+  return !!(_resetEmail||_resetBusy||_resetRequestBusy||_resetCleanupBusy||_resetResendBusy);
+}
+function axClearResetFields(){
+  for(const id of ['reset-otp','reset-pw','reset-pw2']){
+    const el=document.getElementById(id);if(el)el.value='';
+  }
+}
+function axResetClearState(){
+  _resetEmail='';_resetVerifiedUserId=null;_resetToken=null;_resetVerifiedUntil=0;
+  _resetResendUntil=0;
+  if(_resetResendTicker)clearInterval(_resetResendTicker);
+  _resetResendTicker=null;
+  axClearResetFields();
+}
+async function axEndResetSession(owner,token,scope){
+  try{
+    const {data,error}=await supaClient.auth.getSession();
+    if(error)return false;
+    const session=data?.session;
+    if(!session)return true;
+    if(!owner||!token||session.user?.id!==owner||session.access_token!==token)return false;
+    const result=await supaClient.auth.signOut({scope});
+    return !result?.error;
+  }catch(_){return false;}
+}
+// Called before closing/replacing a reset modal. Do not interrupt an Auth
+// mutation already in flight; cancel a verified retry with scoped sign-out.
+function axBeforeResetModalClose(){
+  if(!_resetEmail)return !_resetRequestBusy;
+  if(_resetBusy||_resetResendBusy||_resetCleanupBusy)return false;
+  const owner=_resetVerifiedUserId,token=_resetToken;
+  axResetClearState();
+  if(owner){
+    _resetCleanupBusy=true;
+    void axEndResetSession(owner,token,'local').then(ok=>{
+      if(ok)axResetRestoreMarker(false);
+      else showToast('Reset cancelled. Session cleanup could not be confirmed; sign in again.','err','');
+    }).finally(()=>{_resetCleanupBusy=false;});
+  }
+  return true;
+}
+
 
 function axUpdateResetResend() {
   const btn = document.getElementById('reset-resend-btn');
@@ -699,7 +754,7 @@ function axStartResetResendCooldown() {
   _resetResendTicker = setInterval(axUpdateResetResend, 1000);
 }
 async function resendResetOTP() {
-  if (!_resetEmail || _resetBusy || _resetResendBusy || _resetVerifiedUserId ||
+  if (!_resetEmail || _resetBusy || _resetResendBusy || _resetCleanupBusy || _resetVerifiedUserId ||
       Date.now() < _resetResendUntil) return;
   _resetResendBusy = true;
   axUpdateResetResend();
@@ -721,6 +776,8 @@ async function resendResetOTP() {
   }
 }
 async function doForgotPassword() {
+  if(axResetBlocksAuth()||_signupBusy||_loginBusy)return;
+  if(typeof CU!=='undefined'&&CU){showToast('Log out before resetting a password.','info','');return;}
   const email = document.getElementById('login-email').value.trim().toLowerCase();
   const errEl = document.getElementById('login-err');
   errEl.style.display = 'none';
@@ -732,6 +789,7 @@ async function doForgotPassword() {
     errEl.textContent = 'Reset requires an internet connection.';
     errEl.style.display = 'flex'; return;
   }
+  _resetRequestBusy=true;
   setBtn('login-btn', true, 'Sending code...');
   try {
     const { error } = await supaClient.auth.signInWithOtp({
@@ -741,7 +799,6 @@ async function doForgotPassword() {
       errEl.textContent = 'Could not request a code right now. Try again shortly.';
       errEl.style.display = 'flex'; return;
     }
-    _resetEmail = email;
     _resetVerifiedUserId = null;
     const body = '<p class="ax-auth-otp-notice">Enter the 6-digit code sent to <b>' +
       escapeHtml(email) + '</b>, then choose a new password.</p>' +
@@ -760,7 +817,9 @@ async function doForgotPassword() {
       'Check your inbox and spam folder.</span><button class="ax-auth-otp-resend" ' +
       'id="reset-resend-btn" type="button" onclick="resendResetOTP()">Resend code</button></div>' +
       '<div id="reset-err" class="alert alert-e" style="display:none;"></div>';
-    showModal('Reset Your Password', body, () => {});
+    _resetRequestBusy=false;
+    if(showModal('Reset Your Password', body, () => {})===false)return;
+    _resetEmail=email;
     const btn = document.getElementById('modal-confirm');
     if (btn) { btn.textContent = 'Reset Password'; btn.onclick = doResetVerifyOTP; }
     axStartResetResendCooldown();
@@ -768,12 +827,13 @@ async function doForgotPassword() {
     errEl.textContent = 'Could not send verification code. Please try again.';
     errEl.style.display = 'flex';
   } finally {
+    _resetRequestBusy=false;
     setBtn('login-btn', false);
   }
 }
 
 async function doResetVerifyOTP() {
-  if (_resetBusy) return;
+  if (!_resetEmail||_resetBusy||_resetResendBusy||_resetCleanupBusy) return;
   const otp = (document.getElementById('reset-otp')?.value || '').trim();
   const pw = document.getElementById('reset-pw')?.value || '';
   const pw2 = document.getElementById('reset-pw2')?.value || '';
@@ -782,6 +842,10 @@ async function doResetVerifyOTP() {
     if (errEl) { errEl.textContent = message; errEl.style.display = 'flex'; }
   };
   if (errEl) errEl.style.display = 'none';
+  if(_resetVerifiedUserId&&Date.now()>=_resetVerifiedUntil){
+    axBeforeResetModalClose();closeModal();
+    showToast('Reset verification expired. Request a new code.','err','');return;
+  }
   if (!_resetVerifiedUserId && !/^\d{6}$/.test(otp)) {
     showErr('Enter the 6-digit verification code.'); return;
   }
@@ -794,29 +858,34 @@ async function doResetVerifyOTP() {
   if (submit) submit.disabled = true;
   try {
     if (!_resetVerifiedUserId) {
+      axResetRestoreMarker(true);
       const { data, error } = await supaClient.auth.verifyOtp({
         email: _resetEmail, token: otp, type: 'email'
       });
-      if (error || !data?.user) {
-        document.getElementById('reset-otp').value = '';
+      if (error || !data?.user || !data.session?.access_token || data.session.user?.id!==data.user.id) {
+        axClearResetFields();
         throw Error('Invalid or expired code. Please try again.');
       }
       _resetVerifiedUserId = data.user.id;
+      _resetToken=data.session.access_token;
+      _resetVerifiedUntil=Date.now()+300000;
     }
     const { data: { user }, error: userError } = await supaClient.auth.getUser();
-    if (userError || !user || user.id !== _resetVerifiedUserId ||
+    if (userError || !user || user.id !== _resetVerifiedUserId || !user.email_confirmed_at || user.is_anonymous===true ||
         String(user.email || '').toLowerCase() !== _resetEmail)
       throw Error('Your verified session expired. Please request another code.');
 
+    const {data:current,error:sessionError}=await supaClient.auth.getSession();
+    if(sessionError||current?.session?.user?.id!==_resetVerifiedUserId||current.session.access_token!==_resetToken||Date.now()>=_resetVerifiedUntil)
+      throw Error('Your verified session expired. Close reset and request another code.');
     const { error: pwErr } = await supaClient.auth.updateUser({ password: pw });
     if (pwErr) throw Error(pwErr.message || 'Could not save the new password.');
-    await supaClient.auth.signOut();
-    _resetEmail = '';
-    _resetVerifiedUserId = null;
-    if (_resetResendTicker) clearInterval(_resetResendTicker);
-    _resetResendTicker = null;
+    const ended=await axEndResetSession(_resetVerifiedUserId,_resetToken,'global');
+    axResetClearState();
+    if(ended)axResetRestoreMarker(false);
+    _resetBusy=false;
     closeModal();
-    showToast('Password updated! Log in with the new password.', 'ok', '');
+    showToast(ended?'Password updated! Log in with the new password.':'Password updated, but session cleanup could not be confirmed. Sign in again.',ended?'ok':'info','');
   } catch (e) {
     showErr(e.message || 'Something went wrong. Please try again.');
   } finally {
