@@ -4,53 +4,53 @@
 // ════════════════════════════════════
 
 /* ── INIT ── */
+async function axRestoreVerifiedSession() {
+  if (!supaClient) return false;
+  const epoch=window._accountSessionEpoch||0;
+  const current=()=>!CU&&(window._accountSessionEpoch||0)===epoch;
+  try {
+    const {data:cached,error:sessionError}=await supaClient.auth.getSession();
+    if(!current())return true;
+    if(sessionError||!cached?.session?.user?.id)return false;
+    const id=cached.session.user.id;
+    // Browser session storage is not proof of identity or email verification.
+    const {data:verified,error:userError}=await supaClient.auth.getUser();
+    if(!current())return true;
+    const user=verified?.user;
+    if(userError||!user||user.id!==id||!user.email_confirmed_at||!user.email||user.is_anonymous===true)return false;
+    const {data:profile,error:profileError}=await supaClient
+      .from('profiles').select(AX_PROFILE_PUBLIC_FIELDS).eq('id',id).maybeSingle();
+    if(!current())return true;
+    if (profileError) throw profileError;
+    if(profile){
+      if(profile.id!==id||!['creator','freelancer'].includes(profile.role))return false;
+      let ownPhone='';
+      try{ownPhone=await axGetOwnPhone();}catch(_){}
+      if(!current())return true;
+      const {data:latest,error:latestError}=await supaClient.auth.getUser();
+      if(!current())return true;
+      if(latestError||latest?.user?.id!==id||latest.user.email!==user.email||!latest.user.email_confirmed_at||latest.user.is_anonymous===true)return false;
+      const u={
+        id:profile.id,name:profile.name||user.email.split('@')[0],email:user.email,phone:ownPhone,
+        role:profile.role,profession:profile.profession||'',platform:profile.platform||'',
+        avatar:(profile.name||'U').charAt(0).toUpperCase(),createdAt:new Date(profile.created_at).getTime(),
+        resume_url:profile.resume_url||'',resume_shared_with_creators:profile.resume_shared_with_creators===true
+      };
+      loginSuccess(u);
+      return true;
+    }
+    if(typeof showVerifiedSignupRecovery==='function'){
+      const {data:latest,error:latestError}=await supaClient.auth.getUser();
+      if(!current())return true;
+      if(!latestError&&latest?.user?.id===id&&latest.user.email===user.email&&latest.user.email_confirmed_at&&latest.user.is_anonymous!==true&&showVerifiedSignupRecovery(latest.user))return true;
+    }
+  }catch(_){console.warn('Session restore requires verification');}
+  return !current();
+}
 window.addEventListener('load', async () => {
-  // ✅ Public profile view: normal app init ko skip karo.
-  // publicProfile.js ka guard route render kar dega (?profile=<id>).
-  if (window.isPublicProfileView) return;
-
-  if (supaClient) {
-    try {
-      const { data: { session } } = await supaClient.auth.getSession();
-      if (session) {
-        const { data: profile, error: profileError } = await supaClient
-          .from('profiles').select(AX_PROFILE_PUBLIC_FIELDS).eq('id', session.user.id).maybeSingle();
-        if (profileError) throw profileError; // Offline/denied is NOT "missing account".
-        if (profile) {
-          let ownPhone = '';
-          try { ownPhone = await axGetOwnPhone(); } catch (e) { console.warn('Own phone unavailable', e); }
-          const u = {
-            id: profile.id,
-            name: profile.name || session.user.email.split('@')[0],
-            email: session.user.email,
-            phone: ownPhone,
-            role: profile.role || 'creator',
-            profession: profile.profession || '',
-            platform: profile.platform || '',
-            avatar: (profile.name || 'U').charAt(0).toUpperCase(),
-            createdAt: new Date(profile.created_at).getTime(),
-            resume_url: profile.resume_url || '',
-            resume_shared_with_creators: profile.resume_shared_with_creators === true
-          };
-          loginSuccess(u);
-          return;
-        }
-        // A verified Auth user without a profile must finish signup, not get
-        // silently kicked back to the homepage. No records are auto-created.
-        if (session.user.email_confirmed_at && typeof showVerifiedSignupRecovery === 'function') {
-          const { data: { user }, error: userError } = await supaClient.auth.getUser();
-          if (!userError && user?.id === session.user.id &&
-              showVerifiedSignupRecovery(user)) return;
-        }
-      }
-    } catch (e) { console.warn('Session restore requires verification', e); }
-  }
-
-  showScreen('screen-landing');
-  // NOTE: chat auto-scroll chat.js ke renderMsgs/sendMsg me already handle hota hai.
-  // Pehle yahan poore document.body par ek MutationObserver tha (subtree:true) jo
-  // har DOM change + Tawk.to widget ki har animation par fire hota tha -> heavy lag/flicker.
-  // Use hata diya gaya hai.
+  if(window.isPublicProfileView)return;
+  if(await axRestoreVerifiedSession())return;
+  if(!CU)showScreen('screen-landing');
 });
 
 /* ── LOGO DRAG (share current URL) ── */

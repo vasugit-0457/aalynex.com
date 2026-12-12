@@ -280,7 +280,7 @@ test('role/ID protection stays server-side and migration is additive',()=>{
 test('main restores verified missing profile and rejects query errors',()=>{
   assert.match(mainSource,/maybeSingle\(\)/);
   assert.match(mainSource,/if \(profileError\) throw profileError/);
-  assert.match(mainSource,/showVerifiedSignupRecovery\(user\)/);
+  assert.match(mainSource,/showVerifiedSignupRecovery\(latest\.user\)/);
 });
 test('auth UI contains confirm-password, show/hide, resend, and no Google login',()=>{
   assert.match(index,/id="su-pw2"/);
