@@ -985,7 +985,7 @@ async function getOrCreateConversation(userId1, userId2) {
 
 let _subLock = false;
 let _pendingSub = null;
-let axSubscriptionGeneration=0;
+let axSubscriptionGeneration=0,axSubscriptionSerial=0;
 function axClearChatSession(){
   ++axSubscriptionGeneration;_pendingSub=null;_subLock=false;
   axChatPrune();axLegacyLinks.clear();axLegacyPending.clear();
@@ -1024,7 +1024,7 @@ async function subscribeToConversation(conversationId, otherUserId) {
 
       // Build new channel and WAIT for SUBSCRIBED
       await new Promise((resolve) => {
-        const channelName = `chat_${cid}_${CU.id}`;
+        const channelName = `chat_${cid}_${owner.id}_${owner.epoch}_${++axSubscriptionSerial}`;
         const ch = supaClient
           .channel(channelName)
           .on(
@@ -1036,11 +1036,11 @@ async function subscribeToConversation(conversationId, otherUserId) {
               filter: `conversation_id=eq.${cid}`
             },
             async (payload) => {
-              if(owns()&&currentConversationId===cid)await handleIncomingRealtimeMessage(payload, oid);
+              if(owns()&&currentConversationId===cid&&currentChatChannel===ch)await handleIncomingRealtimeMessage(payload, oid);
             }
           )
           .subscribe((status) => {
-            if(!owns()||currentConversationId!==cid){try{Promise.resolve(supaClient.removeChannel(ch)).catch(()=>{});}catch(_){}resolve();return;}
+            if(!owns()||currentConversationId!==cid||currentChatChannel!==ch){try{Promise.resolve(supaClient.removeChannel(ch)).catch(()=>{});}catch(_){}resolve();return;}
             console.log(`[Chat] ${channelName} → ${status}`);
             if (status === 'SUBSCRIBED') {
               currentChatChannel = ch;
