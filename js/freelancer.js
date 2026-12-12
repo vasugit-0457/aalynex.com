@@ -108,9 +108,68 @@ if (el && currentChatUserId) {
   }
 }
 
+// Read-only financial display, never a withdrawal authorization or persisted balance.
+let axEarningsState=null;
+function axEarningsKey(){return CU?.id&&CU.role==='freelancer'?JSON.stringify([CU.id,window._accountSessionEpoch||0]):null;}
+function axEarningsSnapshot(){const key=axEarningsKey();return key&&axEarningsState?.key===key?axEarningsState:null;}
+function axEarningsNormalize(rows){
+  if(!Array.isArray(rows)||rows.length>=1000)throw Error('Incomplete earnings response');
+  const entries=new Map();let received=0,pending=0,unresolved=0;
+  for(const r of rows){
+    const status=r?.earning_status,net=r?.net_rupees;
+    if(typeof r?.project_id!=='string'||!r.project_id||entries.has(r.project_id)||
+       !['received','pending_payout','held','reconcile','awaiting_payment','cancelled'].includes(status))throw Error('Invalid earnings response');
+    if(status==='received'||status==='pending_payout'){
+      if(!Number.isSafeInteger(net)||net<0)throw Error('Invalid net earnings');
+      if(status==='received')received+=net;else pending+=net;
+    }else{
+      if(net!==null)throw Error('Unexpected earnings amount');
+      if(status==='held'||status==='reconcile')unresolved++;
+    }
+    entries.set(r.project_id,{status,net});
+  }
+  if(!Number.isSafeInteger(received+pending))throw Error('Invalid earnings total');
+  return {entries,received,pending,unresolved};
+}
+async function axRefreshEarnings(){
+  const key=axEarningsKey();if(!key)return;
+  if(axEarningsSnapshot()?.loading)return;
+  const state={key,loading:true,data:null,error:false};axEarningsState=state;
+  const owns=()=>axEarningsKey()===key&&axEarningsState===state;
+  try{
+    if(!supaClient)throw Error('Offline');
+    const owner=CU.id;
+    const {data:auth,error:ae}=await supaClient.auth.getSession();
+    if(!owns())return;
+    if(ae||auth?.session?.user?.id!==owner)throw Error('Session changed');
+    const {data,error,count}=await supaClient.rpc('ax_my_project_earnings',{}, {count:'exact'});
+    if(!owns())return;
+    if(error||!Array.isArray(data)||count!==data.length)throw Error('Earnings unavailable or incomplete');
+    state.data=axEarningsNormalize(data);
+  }catch(_){if(owns())state.error=true;}
+  finally{
+    if(owns()){
+      state.loading=false;
+      if(currentFreelancerPage==='home'||currentFreelancerPage==='earnings')renderF(currentFreelancerPage,true);
+    }
+  }
+}
+function axEarningsAmount(value){return value==null?'—':'₹'+escapeHtml(fmt(value));}
+function axEarningsEntry(id){return axEarningsSnapshot()?.data?.entries.get(id)||null;}
+function axEarningsLabel(entry){
+  return ({received:'Received',pending_payout:'Pending payout',held:'Payment held',reconcile:'Reconciliation required',awaiting_payment:'Awaiting client payment',cancelled:'Cancelled'})[entry?.status]||'Unavailable';
+}
+function axEarningsNotice(){
+  const snap=axEarningsSnapshot();
+  if(!snap||snap.loading)return '<div class="alert alert-i">Loading recorded earnings…</div>';
+  if(!snap.data)return '<div class="alert alert-i">Earnings unavailable. Refresh to try again.</div>';
+  return snap.data.unresolved?'<div class="alert alert-i">'+escapeHtml(snap.data.unresolved)+' project(s) require reconciliation or are held. Their amounts are excluded from the totals.</div>':'';
+}
+
 function renderF(p, quiet) {
   const m = document.getElementById('f-main');
   if (!m) return;
+  if((p==='home'||p==='earnings')&&!quiet)void axRefreshEarnings();
 
   let html = null;
   if      (p === 'home')     html = fHome();
@@ -157,16 +216,18 @@ m.innerHTML = html;
 
 function fHome() {
   const projs    = DB.projects().filter(p => p.freelancerId === CU.id);
-  const earned   = projs.filter(p => p.paid).reduce((s, p) => s + p.budget, 0);
+  const money=axEarningsSnapshot()?.data;
+  const earned=money?money.received+money.pending:null;
   const openProjs = DB.projects().filter(axIsFreelancerRequest);
   return `
   <div class="page-head"><h2>Dashboard</h2><p>Your freelancing overview</p></div>
   <div class="cards-grid">
     <div class="mc a"><div class="label">Ongoing</div><div class="value">${escapeHtml(projs.filter(p => p.status === 'ongoing').length)}</div></div>
-    <div class="mc g"><div class="label">Total Earned</div><div class="value">₹${escapeHtml(fmt(earned))}</div></div>
+    <div class="mc g"><div class="label">Recorded Net Earnings</div><div class="value">${axEarningsAmount(earned)}</div></div>
     <div class="mc p"><div class="label">Completed</div><div class="value">${escapeHtml(projs.filter(p => p.status === 'completed').length)}</div></div>
     <div class="mc b"><div class="label">Requests</div><div class="value">${escapeHtml(openProjs.length)}</div></div>
   </div>
+  ${axEarningsNotice()}
   <div class="section-title">Your Ongoing Projects</div>
   <div class="project-list">
     ${projs.filter(p => p.status === 'ongoing').map(p => { const c = DB.users().find(u => u.id === p.creatorId); return `<div class="pc" style="cursor:pointer;" data-app-click="${appEvent("fViewProject", [String(p.id ?? '')])}"><div class="pico">${contentIconSvg(p.contentType)}</div><div class="pinfo"><div class="ptitle">${escapeHtml(p.title)}</div><div class="pmeta">From ${escapeHtml(c?.name || 'Creator')} &#183; &#8377;${escapeHtml(fmt(p.budget))}</div></div><div class="pstatus ${escapeHtml(statusClass(p.status))}">${escapeHtml(statusLabel(p.status))}</div></div>`; }).join('')
@@ -960,25 +1021,26 @@ function fViewUpload(id) {
 
 function fEarnings() {
   const projs    = DB.projects().filter(p => p.freelancerId === CU.id);
-  const received = projs.filter(p => p.paid).reduce((s, p) => s + p.budget, 0);
-  const pending  = projs.filter(p => !p.paid).reduce((s, p) => s + p.budget, 0);
+  const money=axEarningsSnapshot()?.data;
+  const received=money?.received,pending=money?.pending;
   return `
   <div class="page-head"><h2>Earnings</h2></div>
   <div class="cards-grid">
-    <div class="mc g"><div class="label">Total Received</div><div class="value">&#8377;${escapeHtml(fmt(received))}</div></div>
-    <div class="mc a"><div class="label">Pending Payout</div><div class="value">&#8377;${escapeHtml(fmt(pending))}</div></div>
+    <div class="mc g"><div class="label">Total Received</div><div class="value">${axEarningsAmount(received)}</div></div>
+    <div class="mc a"><div class="label">Pending Payout</div><div class="value">${axEarningsAmount(pending)}</div></div>
     <div class="mc"><div class="label">Projects</div><div class="value">${escapeHtml(projs.length)}</div></div>
   </div>
-  <div class="section-title">Transaction History</div>
+  ${axEarningsNotice()}
+  <div class="section-title">Transaction History <button class="btn btn-ghost btn-sm" onclick="axRefreshEarnings();renderF(\'earnings\',true)">Refresh</button></div>
   <div class="project-list">
     ${projs.length
-      ? projs.map(p => { const c = DB.users().find(u => u.id === p.creatorId); return `
+      ? projs.map(p => { const c = DB.users().find(u => u.id === p.creatorId); const entry=axEarningsEntry(p.id); return `
           <div class="pc" style="cursor:pointer;" data-app-click="${appEvent("fViewEarning", [String(p.id ?? '')])}">
             <div class="pico pico-pay"><svg class="pico-icon pico-wallet" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 18v1c0 1.1-.9 2-2 2H5c-1.11 0-2-.9-2-2V5c0-1.1.89-2 2-2h14c1.1 0 2 .9 2 2v1h-9c-1.11 0-2 .9-2 2v8c0 1.1.89 2 2 2h9zm-9-2h10V8H12v8zm4-2.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/></svg></div>
             <div class="pinfo"><div class="ptitle">${escapeHtml(p.title)}</div><div class="pmeta">From ${escapeHtml(c?.name || 'Creator')} &#183; ${escapeHtml(fmtDate(p.createdAt))}</div></div>
             <div style="display:flex;align-items:center;gap:8px;">
-              <div style="font-weight:600;font-size:.9rem;">&#8377;${escapeHtml(fmt(p.budget))}</div>
-              <div class="pstatus ${escapeHtml(p.paid ? 's-co' : 's-pe')}">${escapeHtml(p.paid ? 'Received' : 'Pending')}</div>
+              <div style="font-weight:600;font-size:.9rem;">${axEarningsAmount(entry?.net)}</div>
+              <div class="pstatus ${escapeHtml(entry?.status === 'received' ? 's-co' : 's-pe')}">${escapeHtml(axEarningsLabel(entry))}</div>
             </div>
           </div>`; }).join('')
       : '<div style="color:var(--text-3);font-size:.85rem;padding:20px 0;">No transactions yet.</div>'}
@@ -987,26 +1049,22 @@ function fEarnings() {
 
 function fViewEarning(id) {
   const p = DB.projects().find(x => x.id === id);
-  if (!p) return;
+  if (!p || p.freelancerId!==CU?.id) return;
   const c = DB.users().find(u => u.id === p.creatorId);
-  const paid = !!p.paid;
-  const statusColor = paid ? 'var(--green)' : '#d97706';
-  const statusText  = paid ? 'Received' : 'Pending';
-  let note;
-  if (paid) {
-    note = `Payment of ₹${fmt(p.budget)} has been received from ${c?.name || 'the client'}.`;
-  } else if (p.status === 'completed') {
-    note = `Project is completed. Payout of ₹${fmt(p.budget)} is pending from ${c?.name || 'the client'} - you can follow up via Chat.`;
-  } else if (p.editedUploaded) {
-    note = `Final video delivered. Payment of ₹${fmt(p.budget)} will be released after ${c?.name || 'the client'} approves the work.`;
-  } else {
-    note = `Complete and deliver this project to receive your payout of ₹${fmt(p.budget)}.`;
-  }
-  const stars = p.rating ? ('&#9733;'.repeat(p.rating) + '&#9734;'.repeat(5 - p.rating)) : '';
+  const entry=axEarningsEntry(id);
+  const paid=entry?.status==='received';
+  const statusColor=paid?'var(--green)':'#d97706';
+  const statusText=axEarningsLabel(entry);
+  const note=paid?'A matching payout is recorded by the platform.':
+    entry?.status==='pending_payout'?'Net entitlement recorded; payout has not been released.':
+    entry?.status==='awaiting_payment'?'Client payment is not recorded as completed.':
+    entry?.status==='cancelled'?'Project cancelled.':
+    'Amount unavailable, held or requires reconciliation. Contact support for clarification.';
+  const stars = Number.isInteger(p.rating)&&p.rating>=1&&p.rating<=5 ? ('&#9733;'.repeat(p.rating) + '&#9734;'.repeat(5 - p.rating)) : '';
   const bodyHtml = `
     <div style="display:flex;flex-direction:column;gap:2px;">
       <div class="info-row"><span class="key">Payment Status</span><span style="color:${escapeHtml(statusColor)};font-weight:600;">${escapeHtml(statusText)}</span></div>
-      <div class="info-row"><span class="key">Amount</span><span style="font-weight:600;">&#8377;${escapeHtml(fmt(p.budget))}</span></div>
+      <div class="info-row"><span class="key">Net Amount</span><span style="font-weight:600;">${axEarningsAmount(entry?.net)}</span></div>
       <div class="info-row"><span class="key">Client</span><span>${escapeHtml(c?.name || 'Creator')}</span></div>
       <div class="info-row"><span class="key">Content Type</span><span>${escapeHtml(p.contentType || '-')}</span></div>
       <div class="info-row"><span class="key">Project Status</span><span>${escapeHtml(statusLabel(p.status))}</span></div>
@@ -1016,15 +1074,8 @@ function fViewEarning(id) {
       ${stars ? `<div class="info-row"><span class="key">Client Rating</span><span style="color:#f59e0b;">${stars}</span></div>` : ''}
       <div class="alert alert-i" style="margin-top:12px;">${escapeHtml(note)}</div>
     </div>`;
-  showModal(p.title, bodyHtml, () => { currentChatUserId = p.creatorId; fPage('chat', null); });
-  document.getElementById('modal-confirm').textContent = 'Chat with Client';
-  if (paid) {
-  showModal(p.title, bodyHtml, () => {});
-  document.getElementById('modal-confirm').textContent = 'Close';
-} else {
-  showModal(p.title, bodyHtml, () => { currentChatUserId = p.creatorId; fPage('chat', null); });
-  document.getElementById('modal-confirm').textContent = 'Chat with Client';
-}
+  showModal(p.title,bodyHtml,paid?()=>{}:()=>{currentChatUserId=p.creatorId;fPage('chat',null);});
+  document.getElementById('modal-confirm').textContent=paid?'Close':'Chat with Client';
 }
 
 function fProfile() {
