@@ -714,6 +714,7 @@ function logout(){
       if(!supaClient)throw Error('Offline');
       const {error}=await supaClient.auth.signOut();
       if(error)throw error;
+      axResetRestoreMarker(false);
       showToast('Logged out successfully','info','');
     }catch(_){
       axResetRestoreMarker(true);
