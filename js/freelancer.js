@@ -1234,13 +1234,14 @@ function fProfile() {
     <h4>Payment Details</h4>
     <div class="fg">
       <label>UPI ID</label>
-      <input id="prof-upi" placeholder="yourname@upi" value="${escapeHtml(u.upiId || '')}"/>
+      <input id="prof-upi" autocomplete="off" spellcheck="false" placeholder="yourname@upi" value="${escapeHtml(u.upiId || '')}"/>
       <div style="font-size:.7rem;color:var(--text-3);margin-top:4px;">Your payment details are private and only used for payouts.</div>
     </div>
-    <div class="fg"><label>Account Holder Name</label><input id="prof-bank-name" placeholder="Full name as on bank account" value="${escapeHtml(u.bankAccountName || '')}"/></div>
-    <div class="fg"><label>Bank Account Number</label><input id="prof-bank-acc" placeholder="Enter account number" value="${escapeHtml(u.bankAccountNumber || '')}"/></div>
-    <div class="fg"><label>IFSC Code</label><input id="prof-ifsc" placeholder="e.g. SBIN0001234" maxlength="11" value="${escapeHtml(u.ifscCode || '')}"/></div>
-    <button class="btn btn-primary btn-sm" id="save-payment-btn" onclick="savePaymentDetails()">Save Payment Details</button>
+    <div class="fg"><label>Account Holder Name</label><input id="prof-bank-name" autocomplete="off" placeholder="Full name as on bank account" value="${escapeHtml(u.bankAccountName || '')}"/></div>
+    <div class="fg"><label>Bank Account Number</label><input id="prof-bank-acc" autocomplete="off" inputmode="numeric" placeholder="Enter account number" value="${escapeHtml(u.bankAccountNumber || '')}"/></div>
+    <div class="fg"><label>IFSC Code</label><input id="prof-ifsc" autocomplete="off" spellcheck="false" placeholder="e.g. SBIN0001234" maxlength="11" value="${escapeHtml(u.ifscCode || '')}"/></div>
+    ${u._payoutLoaded===true?'':'<div class="alert alert-i">Payment details unavailable. Refresh before editing.</div>'}
+    <button class="btn btn-primary btn-sm" id="save-payment-btn" onclick="savePaymentDetails()" ${u._payoutLoaded===true?'':'disabled'}>Save Payment Details</button>
   </div>`;
 }
 
@@ -1317,8 +1318,11 @@ async function saveManagedProfile() {
 ═══════════════════════════════════ */
 async function loadFreelancerProfile() {
   if (!supaClient || !CU) return;
+  const owner=CU.id,epoch=window._accountSessionEpoch||0,role=CU.role;
+  const owns=()=>CU?.id===owner&&CU.role===role&&(window._accountSessionEpoch||0)===epoch;
   try {
-    const { data, error } = await supaClient.from('profiles').select(AX_PROFILE_PUBLIC_FIELDS).eq('id', CU.id).single();
+    const { data, error } = await supaClient.from('profiles').select(AX_PROFILE_PUBLIC_FIELDS).eq('id', owner).single();
+    if(!owns())return;
     if (data && !error) {
       CU.skills = data.skills || [];
       CU.portfolio_links = data.portfolio_links || {};
@@ -1330,23 +1334,25 @@ async function loadFreelancerProfile() {
       CU.min_price_longform = (data.min_price_longform != null ? data.min_price_longform : null);
       CU.min_price_reel = (data.min_price_reel != null ? data.min_price_reel : null);
       try {
-        const { data: me } = await supaClient.from('managed_editors').select('unique_id').eq('freelancer_id', CU.id).maybeSingle();
+        const { data: me } = await supaClient.from('managed_editors').select('unique_id').eq('freelancer_id', owner).maybeSingle();
+        if(!owns())return;
         CU.is_managed_editor = !!me;
         CU.managed_id = me ? me.unique_id : '';
       } catch (e) { /* managed optional */ }
-      // SECURITY: bank/UPI ab alag 'freelancer_payout' table me hai (sirf owner read kar sakta hai)
-      try {
-        const { data: pay } = await supaClient.from('freelancer_payout').select('*').eq('freelancer_id', CU.id).maybeSingle();
-        CU.upiId = (pay && pay.upi_id) || '';
-        CU.bankAccountName = (pay && pay.bank_account_name) || '';
-        CU.bankAccountNumber = (pay && pay.bank_account_number) || '';
-        CU.ifscCode = (pay && pay.ifsc_code) || '';
-      } catch (e) { /* payout optional */ }
+      if(!owns())return;
+      if(role==='freelancer'){
+        try{
+          const {data:pay,error:pe}=await supaClient.from('freelancer_payout').select(AX_PAYOUT_COLUMNS).eq('freelancer_id',owner).maybeSingle();
+          if(!owns())return;
+          if(pe||(pay&&pay.freelancer_id!==owner))throw Error('Payout details unavailable');
+          axSetPayoutDetails(pay);
+        }catch(_){if(!owns())return;CU._payoutLoaded=false;}
+      }
       DB.setCurrentUser(CU);
       updateAvatarsEverywhere();
     }
   } catch (e) {
-    console.error("Error loading freelancer profile:", e);
+    if(owns())console.warn("Unable to load profile");
   }
 }
 
@@ -1462,31 +1468,88 @@ async function removeSkill(s) {
   renderF('profile');
 }
 
-// Feature: payment details
-async function savePaymentDetails() {
-  const upiId = document.getElementById('prof-upi')?.value?.trim() || '';
-  const bankName = document.getElementById('prof-bank-name')?.value?.trim() || '';
-  const bankAcc = document.getElementById('prof-bank-acc')?.value?.trim() || '';
-  const ifsc = document.getElementById('prof-ifsc')?.value?.trim().toUpperCase() || '';
-
-  CU.upiId = upiId;
-  CU.bankAccountName = bankName;
-  CU.bankAccountNumber = bankAcc;
-  CU.ifscCode = ifsc;
-  DB.setCurrentUser(CU);
-
-  if (supaClient) {
-    // SECURITY: bank/UPI ko alag 'freelancer_payout' table me upsert karo (RLS: sirf owner)
-    const { error } = await supaClient.from('freelancer_payout').upsert({
-      freelancer_id: CU.id,
-      upi_id: upiId,
-      bank_account_name: bankName,
-      bank_account_number: bankAcc,
-      ifsc_code: ifsc
-    }, { onConflict: 'freelancer_id' });
-    if (error) { showToast('Failed to save. Try again.', 'err', ''); return; }
+// Payment details are private, session-scoped and saved only after confirmation.
+const AX_PAYOUT_COLUMNS='freelancer_id,upi_id,bank_account_name,bank_account_number,ifsc_code,updated_at';
+const AX_PAYOUT_FIELDS={upi_id:'upiId',bank_account_name:'bankAccountName',bank_account_number:'bankAccountNumber',ifsc_code:'ifscCode'};
+const AX_PAYOUT_INPUTS={upi_id:'prof-upi',bank_account_name:'prof-bank-name',bank_account_number:'prof-bank-acc',ifsc_code:'prof-ifsc'};
+const axPayoutSaving=new Set();
+function axSetPayoutDetails(row){
+  for(const [column,field] of Object.entries(AX_PAYOUT_FIELDS))CU[field]=row?.[column]??null;
+  CU._payoutLoaded=true;CU._payoutExists=!!row;CU._payoutUpdatedAt=row?.updated_at??null;
+}
+function axClearPayoutDetails(){
+  if(CU){
+    for(const field of Object.values(AX_PAYOUT_FIELDS))delete CU[field];
+    delete CU._payoutLoaded;delete CU._payoutExists;delete CU._payoutUpdatedAt;
   }
-  showToast('Payment details saved!', 'ok', '');
+  for(const id of Object.values(AX_PAYOUT_INPUTS)){
+    const el=document.getElementById(id);
+    if(el){el.value='';el.removeAttribute('value');}
+  }
+}
+function axPayoutPatch(raw,old){
+  const changed={};
+  for(const key of Object.keys(AX_PAYOUT_FIELDS)){
+    if(raw[key]===String(old[key]??''))continue;
+    const val=raw[key].trim();
+    changed[key]=key==='ifsc_code'?val.toUpperCase():val;
+  }
+  const next={...old,...changed};
+  if('upi_id' in changed&&next.upi_id&&(next.upi_id.length>255||!/^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+$/.test(next.upi_id)))
+    throw Error('Enter a valid UPI ID.');
+  if(['bank_account_name','bank_account_number','ifsc_code'].some(k=>k in changed)){
+    const name=next.bank_account_name||'',acc=next.bank_account_number||'',ifsc=next.ifsc_code||'';
+    if((name||acc||ifsc)&&(!name.trim()||name.length>200||/[\x00-\x1f\x7f]/.test(name)||!/^[0-9]{6,18}$/.test(acc)||!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)))
+      throw Error('Enter complete bank details: account holder, 6–18 digit account number and valid IFSC.');
+  }
+  return {changed,next};
+}
+async function savePaymentDetails(){
+  if(!supaClient||CU?.role!=='freelancer'||CU._payoutLoaded!==true){showToast('Payment details unavailable. Refresh and sign in again.','err','');return;}
+  const owner=CU.id,epoch=window._accountSessionEpoch||0,lock=JSON.stringify([owner,epoch]);
+  const owns=()=>CU?.id===owner&&CU.role==='freelancer'&&(window._accountSessionEpoch||0)===epoch;
+  if(axPayoutSaving.has(lock))return;
+  const fields=Object.fromEntries(Object.entries(AX_PAYOUT_INPUTS).map(([k,id])=>[k,document.getElementById(id)]));
+  if(Object.values(fields).some(el=>!el))return;
+  const raw=Object.fromEntries(Object.entries(fields).map(([k,el])=>[k,el.value]));
+  const old=Object.fromEntries(Object.entries(AX_PAYOUT_FIELDS).map(([k,field])=>[k,CU[field]??null]));
+  const exists=CU._payoutExists,stamp=CU._payoutUpdatedAt;
+  let patch;
+  try{patch=axPayoutPatch(raw,old);}catch(e){showToast(e.message,'err','');return;}
+  if(!Object.keys(patch.changed).length){showToast('No payment details changed.','info','');return;}
+  axPayoutSaving.add(lock);
+  const btn=document.getElementById('save-payment-btn');if(btn)btn.disabled=true;
+  const matches=r=>r?.freelancer_id===owner&&Object.keys(AX_PAYOUT_FIELDS).every(k=>(r[k]??'')===(patch.next[k]??''));
+  try{
+    const {data:auth,error:ae}=await supaClient.auth.getSession();
+    if(!owns())return;
+    if(ae||auth?.session?.user?.id!==owner)throw Error('Session changed. Sign in again.');
+    let row;
+    try{
+      let req;
+      if(exists){
+        req=supaClient.from('freelancer_payout').update(patch.changed).eq('freelancer_id',owner);
+        req=stamp==null?req.is('updated_at',null):req.eq('updated_at',stamp);
+      }else{
+        req=supaClient.from('freelancer_payout').insert({freelancer_id:owner,...patch.changed});
+      }
+      const result=await req.select(AX_PAYOUT_COLUMNS).maybeSingle();
+      if(!result.error)row=result.data;
+    }catch(_){}
+    if(!owns())return;
+    if(!matches(row)){
+      const result=await supaClient.from('freelancer_payout').select(AX_PAYOUT_COLUMNS).eq('freelancer_id',owner).maybeSingle();
+      if(!owns())return;
+      if(result.error||!matches(result.data))throw Error('Payment details not confirmed. Refresh before retrying.');
+      row=result.data;
+    }
+    axSetPayoutDetails(row);DB.setCurrentUser(CU);
+    for(const [k,el] of Object.entries(fields)){
+      if(document.getElementById(AX_PAYOUT_INPUTS[k])===el&&el.value===raw[k])el.value=row[k]??'';
+    }
+    showToast('Payment details saved!','ok','');
+  }catch(e){if(owns())showToast('Payment details not confirmed. Refresh before retrying.','err','');}
+  finally{axPayoutSaving.delete(lock);if(owns()&&btn&&document.getElementById('save-payment-btn')===btn)btn.disabled=false;}
 }
 
 // Feature: profile completion banner

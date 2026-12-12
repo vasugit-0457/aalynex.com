@@ -53,17 +53,16 @@ async function syncFromSupabase(u, opts = {}) {
           resume_url: p.resume_url || '',
           resume_shared_with_creators: p.resume_shared_with_creators === true,
           photo_url: p.photo_url || '',
-          upi_id: p.upi_id || '',
-          bank_account_name: p.bank_account_name || '',
-          bank_account_number: p.bank_account_number || '',
-          ifsc_code: p.ifsc_code || '',
           specialization: p.specialization || '',
           min_price_longform: (p.min_price_longform != null ? p.min_price_longform : null),
           min_price_reel: (p.min_price_reel != null ? p.min_price_reel : null),
           is_managed_editor: false,
           managed_id: ''
         };
-        if (!exists) localUsers.push(mapped); else Object.assign(exists, mapped);
+        if (!exists) localUsers.push(mapped); else {
+          for(const key of ['upi_id','bank_account_name','bank_account_number','ifsc_code','upiId','bankAccountName','bankAccountNumber','ifscCode'])delete exists[key];
+          Object.assign(exists,mapped);
+        }
       });
       localUsers.sort((a, b) => (a.createdAt - b.createdAt) || String(a.id).localeCompare(String(b.id)));
 DB.saveUsers(localUsers);
