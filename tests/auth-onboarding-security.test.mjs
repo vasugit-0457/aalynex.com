@@ -22,7 +22,7 @@ const goodPassword = 'UniquePassphrase_2026!';
 function fixture(options = {}) {
   const state = {
     elements: new Map(), logins: [], toasts: [], screens: [], tabs: [], otpRequests: [],
-    verifies: [], profileInserts: [], passwordSaves: [], signOuts: 0,
+    verifies: [], profileInserts: [], passwordSaves: [], signOuts: 0, signOutScopes: [], resetMarker: new Map(), token: 'synthetic-session',
     user: options.user || null, existingProfile: options.existingProfile || null,
     failPassword: !!options.failPassword, failProfile: !!options.failProfile,
     failLookup: !!options.failLookup, verifyError: !!options.verifyError,
@@ -69,19 +69,19 @@ function fixture(options = {}) {
   const client = {
     auth: {
       async getUser(){return {data:{user:state.user},error:null};},
-      async getSession(){return {data:{session:state.user?{user:state.user,access_token:'synthetic-session'}:null},error:null};},
+      async getSession(){return {data:{session:state.user?{user:state.user,access_token:state.token}:null},error:null};},
       async signInWithOtp(request){state.otpRequests.push(request);return {error:null};},
       async verifyOtp(request) {
         state.verifies.push(request);
         if (state.verifyError) return {data:{user:null},error:{message:'Invalid OTP'}};
         if (!state.user) state.user={id:ME,email:EMAIL,email_confirmed_at:'2026-11-18T00:00:00Z'};
-        return {data:{user:state.user,session:{user:state.user,access_token:'synthetic-session'}},error:null};
+        return {data:{user:state.user,session:{user:state.user,access_token:state.token}},error:null};
       },
       async updateUser(update){
         state.passwordSaves.push(update);
         return {error:state.failPassword ? {message:'Password update rejected'}:null};
       },
-      async signOut(){state.signOuts++;state.user=null;return {error:null};}
+      async signOut(opts){state.signOuts++;state.signOutScopes.push(opts?.scope);if(state.failSignOut)return {error:{message:'network'}};state.user=null;return {error:null};}
     },
     from(table) {
       assert.equal(table,'profiles');
@@ -107,7 +107,7 @@ function fixture(options = {}) {
   };
   const storage=[];
   const DB={users:()=>storage,saveUsers:arr=>{storage.splice(0,storage.length,...arr);}};
-  const fake={window:{},document:doc,supaClient:client,DB,validateEmailFmt:email=>/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email),
+  const fake={window:{sessionStorage:{setItem:(k,v)=>state.resetMarker.set(k,v),removeItem:k=>state.resetMarker.delete(k),getItem:k=>state.resetMarker.get(k)}},document:doc,supaClient:client,DB,validateEmailFmt:email=>/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email),
     validatePhone:()=>({ok:true,phone:'9999999999'}),
     showScreen:id=>state.screens.push(id),
     switchTab:id=>state.tabs.push(id),
@@ -124,7 +124,7 @@ function fixture(options = {}) {
     JSON.stringify(state.signupRole) + ';\n' + section +
     '\nreturn {doSignup,doSignupVerifyOTP,axPasswordIssue,axUpdatePasswordStrength,' +
     'toggleAuthPassword,resendSignupOTP,showVerifiedSignupRecovery,' +
-    'doForgotPassword,doResetVerifyOTP,resendResetOTP,axAuthSignupInput};\n}');
+    'doForgotPassword,doResetVerifyOTP,resendResetOTP,axAuthSignupInput,axBeforeResetModalClose,axResetBlocksAuth};\n}');
   return {api:factory(fake),el,state,fake};
 }
 
@@ -350,4 +350,61 @@ test('existing email/password login path and Creator/Freelancer role selection r
   assert.match(index,/id="lr-c"/);
   assert.match(index,/id="lr-f"/);
   assert.match(index,/autocomplete="current-password"/);
+});
+
+test('cancel reset clears OTP/password fields and stale callbacks cannot verify',async()=>{
+  const {api,state,el}=fixture();
+  await api.doForgotPassword();
+  assert.equal(api.axBeforeResetModalClose(),true);
+  for(const id of ['reset-otp','reset-pw','reset-pw2'])assert.equal(el(id).value,'');
+  await api.doResetVerifyOTP();
+  assert.equal(state.verifies.length,0);
+});
+test('cancel verified retry signs out only the exact reset session locally',async()=>{
+  const {api,state}=fixture({failPassword:true});
+  await api.doForgotPassword();await api.doResetVerifyOTP();
+  assert.equal(state.resetMarker.get('ax-reset-pending'),'1');
+  assert.equal(api.axBeforeResetModalClose(),true);
+  for(let n=0;n<12;n++)await Promise.resolve();
+  assert.equal(state.signOuts,1);
+  assert.equal(state.signOutScopes[0],'local');
+  assert.equal(state.resetMarker.has('ax-reset-pending'),false);
+});
+test('changed session token blocks password retry and cancellation does not sign out replacement',async()=>{
+  const {api,state}=fixture({failPassword:true});
+  await api.doForgotPassword();await api.doResetVerifyOTP();
+  state.token='replacement';state.failPassword=false;
+  await api.doResetVerifyOTP();
+  assert.equal(state.passwordSaves.length,1);
+  assert.equal(api.axBeforeResetModalClose(),true);
+  for(let n=0;n<12;n++)await Promise.resolve();
+  assert.equal(state.signOuts,0);
+  assert.equal(state.resetMarker.get('ax-reset-pending'),'1');
+});
+test('verified retry expires after five minutes and clears temporary state',async()=>{
+  const {api,state,fake}=fixture({failPassword:true});
+  const start=Date.now();
+  fake.Date=class extends Date{static now(){return start;}};
+  await api.doForgotPassword();await api.doResetVerifyOTP();
+  fake.Date=class extends Date{static now(){return start+300001;}};
+  await api.doResetVerifyOTP();
+  for(let n=0;n<12;n++)await Promise.resolve();
+  assert.equal(state.passwordSaves.length,1);
+  assert.equal(state.signOutScopes[0],'local');
+});
+test('failed global sign-out is not reported as fully successful and blocks restore',async()=>{
+  const {api,state}=fixture();state.failSignOut=true;
+  await api.doForgotPassword();await api.doResetVerifyOTP();
+  assert.equal(state.passwordSaves.length,1);
+  assert.equal(state.signOutScopes[0],'global');
+  assert.equal(state.resetMarker.get('ax-reset-pending'),'1');
+  assert.ok(state.toasts.some(x=>x[0].includes('cleanup could not be confirmed')));
+});
+test('in-flight verification prevents dismissing the modal',async()=>{
+  const {api,state}=fixture();
+  await api.doForgotPassword();
+  const pending=api.doResetVerifyOTP();
+  assert.equal(api.axBeforeResetModalClose(),false);
+  await pending;
+  assert.equal(state.passwordSaves.length,1);
 });
