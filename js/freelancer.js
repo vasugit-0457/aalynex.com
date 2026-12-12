@@ -1277,8 +1277,6 @@ function saveFProfile() {
       avatar: CU.avatar,
       role: CU.role,
       skills: CU.skills || [],
-      portfolio_links: CU.portfolio_links || {},
-      photo_url: CU.photo_url || '',
       experience: CU.experience || []
     }, { onConflict: 'id' }).then(({ error }) => {
       if (error) { showToast('Database save failed', 'err', ''); }
@@ -1380,22 +1378,56 @@ function updateAvatarsEverywhere() {
   }
 }
 
+// Bind profile asset mutations to the active account and session generation.
+const axProfileAssetTasks = new Map();
+function axProfileAssetTask(kind) {
+  if (!supaClient || !CU?.id || !['creator', 'freelancer'].includes(CU.role)) return null;
+  const account = CU.id, role = CU.role, epoch = window._accountSessionEpoch || 0;
+  const current = () => CU?.id === account && CU.role === role && (window._accountSessionEpoch || 0) === epoch;
+  const previous = axProfileAssetTasks.get(kind);
+  if (previous?.current()) return null;
+  const task = { account, role, current };
+  axProfileAssetTasks.set(kind, task);
+  task.finish = () => { if (axProfileAssetTasks.get(kind) === task) axProfileAssetTasks.delete(kind); };
+  return task;
+}
+function axRefreshProfileAsset(field, value) {
+  CU[field] = value;
+  const users = DB.users();
+  const owner = users.find(user => user.id === CU.id);
+  if (owner) { owner[field] = value; DB.saveUsers(users); }
+  DB.setCurrentUser(CU);
+}
 async function uploadProfilePhoto(input) {
-  const file = input.files[0];
+  const file = input?.files?.[0];
   if (!file) return;
-  showToast('Uploading profile photo...', 'info', '');
-  if (supaClient) {
-    const path = CU.id + '/' + Date.now() + '_' + file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
-    const { error } = await supaClient.storage.from('avatars').upload(path, file, { upsert: true });
-    if (error) { showToast('Upload failed: ' + error.message, 'err', ''); return; }
-    const { data: urlData } = supaClient.storage.from('avatars').getPublicUrl(path);
-    CU.photo_url = urlData.publicUrl;
-    await supaClient.from('profiles').upsert({ id: CU.id, photo_url: CU.photo_url });
-    DB.setCurrentUser(CU);
+  const task = axProfileAssetTask('photo');
+  if (!task) return;
+  const { account, role, current } = task;
+  try {
+    const types = { 'image/jpeg':'jpg', 'image/png':'png', 'image/webp':'webp', 'image/gif':'gif', 'image/avif':'avif' };
+    const ext = Object.prototype.hasOwnProperty.call(types, file.type) ? types[file.type] : null;
+    if (!ext || !Number.isFinite(file.size) || file.size <= 0 || file.size > 10 * 1024 * 1024) throw Error('Choose a JPG, PNG, WebP, GIF or AVIF image up to 10 MB.');
+    showToast('Uploading profile photo...', 'info', '');
+    const path = account + '/' + Date.now() + '_' + crypto.randomUUID() + '.' + ext;
+    const bucket = supaClient.storage.from('avatars');
+    const { error } = await bucket.upload(path, file, { upsert: false, contentType: file.type });
+    if (!current()) return;
+    if (error) throw Error('Upload failed: ' + error.message);
+    const { data: urlData } = bucket.getPublicUrl(path);
+    const url = urlData?.publicUrl;
+    if (!url || !validatedHttpUrl(url)) throw Error('Photo URL unavailable.');
+    const { data, error: saveError } = await supaClient.from('profiles')
+      .update({ photo_url: url }).eq('id', account).eq('role', role).select('id,photo_url').single();
+    if (!current()) return;
+    if (saveError || data?.id !== account || data.photo_url !== url) throw Error('Photo uploaded but profile save was not confirmed. Please retry.');
+    axRefreshProfileAsset('photo_url', url);
     updateAvatarsEverywhere();
     showToast('Photo successfully updated!', 'ok', '');
-    renderF('profile');
-  }
+    if (role === 'creator' && currentCreatorPage === 'profile') renderC('profile');
+    else if (role === 'freelancer' && currentFreelancerPage === 'profile') renderF('profile');
+  } catch (e) { if (current()) showToast(e.message || 'Photo upload failed.', 'err', ''); }
+  finally { if (current()) input.value = ''; task.finish(); }
 }
 
 // Resume mutations are serialized for the current account.
@@ -1429,6 +1461,7 @@ async function uploadResume(input) {
   if (axResumeMutation && axResumeMutation.account === account && axResumeMutation.epoch === epoch) return;
   const task = { account, epoch }; axResumeMutation = task;
   try {
+    if (Number.isFinite(file.size) && (file.size <= 0 || file.size > 20 * 1024 * 1024)) throw Error('Choose a PDF resume up to 20 MB.');
     if (!/\.pdf$/i.test(file.name) || (file.type && file.type !== 'application/pdf')) throw Error('Choose a PDF resume.');
     if (await file.slice(0, 5).text() !== '%PDF-') throw Error('Choose a valid PDF resume.');
     if (!current()) return;
@@ -1610,10 +1643,19 @@ async function savePortfolioLinks() {
     showToast('Links must be valid http:// or https:// URLs.', 'err');
     return;
   }
-  CU.portfolio_links = { instagram: ig, youtube: yt, video_link: work };
-  if (supaClient) await supaClient.from('profiles').upsert({ id: CU.id, portfolio_links: CU.portfolio_links });
-  DB.setCurrentUser(CU);
-  showToast('Portfolio links saved!', 'ok', '');
+  const task = axProfileAssetTask('portfolio');
+  if (!task) { if (!supaClient) showToast('Database connection required to save links.', 'err', ''); return; }
+  const { account, role, current } = task;
+  const portfolio = { instagram: ig, youtube: yt, video_link: work };
+  try {
+    const { data, error } = await supaClient.from('profiles')
+      .update({ portfolio_links: portfolio }).eq('id', account).eq('role', role).select('id,portfolio_links').single();
+    if (!current()) return;
+    if (error || data?.id !== account || !data.portfolio_links || Object.keys(portfolio).some(key => data.portfolio_links[key] !== portfolio[key])) throw Error('Portfolio save not confirmed. Please retry.');
+    axRefreshProfileAsset('portfolio_links', data.portfolio_links);
+    showToast('Portfolio links saved!', 'ok', '');
+  } catch (e) { if (current()) showToast(e.message || 'Portfolio save failed.', 'err', ''); }
+  finally { task.finish(); }
 }
 
 function toggleExpForm() {
