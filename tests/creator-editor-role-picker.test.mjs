@@ -48,5 +48,5 @@ test('creator shows account role separately from self-listed profession',()=>{
   assert.ok((creator.match(/>Freelancer<\/div>/g)||[]).length >= 2);
 });
 test('creator script cache version updated for live deployment',()=>{
-  assert.match(html,/js\/creator\.js\?v=aalynex-freelancer-role-picker-v1/);
+  assert.match(html,/js\/creator\.js\?v=aalynex-review-security-20261212/);
 });
