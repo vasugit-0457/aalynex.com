@@ -6,12 +6,13 @@ const source=s.slice(s.indexOf('async function axRestoreVerifiedSession()'),s.in
 const check=(v,m)=>{if(!v)throw Error(m)};
 const user={id:'synthetic-user',email:'example@example.com',email_confirmed_at:'now',is_anonymous:false};
 function fixture(opts={}){
- const window={_accountSessionEpoch:1},state={reads:0,profiles:0,logins:[],recoveries:[]};
+ const window={_accountSessionEpoch:1,sessionStorage:{getItem:()=>opts.resetPending?'1':null}},state={reads:0,profiles:0,logins:[],recoveries:[]};
  const client={auth:{getSession:async()=>({data:{session:opts.noSession?null:{user:{...user,...opts.cached}}},error:opts.sessionError}),getUser:async()=>{state.reads++;if(opts.changeAt===state.reads)window._accountSessionEpoch++;return {data:{user:opts.missingUser?null:{...user,...opts.verified,...(state.reads===2?opts.latest:{})}},error:opts.userError};}},from(table){check(table==='profiles','table');return {select(){return this},eq(k,v){check(k==='id'&&v===user.id,'profile scope');return this},async maybeSingle(){state.profiles++;if(opts.changeProfile)window._accountSessionEpoch++;return {data:opts.missingProfile?null:{id:user.id,name:'Example',role:'creator',...opts.profile},error:opts.profileError};}}}};
  const api=new Function('window','CU','supaClient','AX_PROFILE_PUBLIC_FIELDS','axGetOwnPhone','loginSuccess','showVerifiedSignupRecovery','console',source+'\nreturn axRestoreVerifiedSession;')(window,null,client,'id,role,name',async()=>'',u=>state.logins.push(u),u=>{state.recoveries.push(u);return true},{warn(){}});
  return {run:api,state};
 }
 const cases=[
+ ['pending reset marker prevents automatic dashboard restore',async()=>{const f=fixture({resetPending:true});check(!await f.run()&&!f.state.reads&&!f.state.profiles,'pending reset')}],
  ['verified restored session uses server email and role',async()=>{for(const role of ['creator','freelancer']){const f=fixture({cached:{email:'stale@example.com'},profile:{role}});check(await f.run()&&f.state.logins.length===1&&f.state.logins[0].email===user.email&&f.state.logins[0].role===role&&f.state.reads===2,'verified restore')}}],
  ['no session or session error avoids auth and profile requests',async()=>{for(const opts of [{noSession:true},{sessionError:true}]){const f=fixture(opts);check(!await f.run()&&!f.state.reads&&!f.state.profiles,'session')}}],
  ['unverified anonymous missing or mismatched user fails before profile lookup',async()=>{for(const opts of [{verified:{email_confirmed_at:null}},{verified:{is_anonymous:true}},{verified:{email:''}},{verified:{id:'other'}},{missingUser:true},{userError:true}]){const f=fixture(opts);check(!await f.run()&&!f.state.profiles&&!f.state.logins.length,'unverified')}}],
