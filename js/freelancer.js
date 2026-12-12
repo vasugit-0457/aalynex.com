@@ -10,18 +10,22 @@ function axIsFreelancerRequest(p) {
 let axMarketChannel = null;
 let axMarketSubscriberId = null;
 const axMarketNoticeIds = new Set();
+function axClearMarketSession(){
+  const old=axMarketChannel;axMarketChannel=null;axMarketSubscriberId=null;axMarketNoticeIds.clear();
+  if(old){try{Promise.resolve(supaClient.removeChannel(old)).catch(()=>{});}catch(_){}}
+}
 function axEnsureOpenMarketRealtime(user) {
   if (!supaClient || !user || user.role !== 'freelancer') return;
   if (axMarketSubscriberId === user.id && axMarketChannel) return;
   if (axMarketChannel) { try { supaClient.removeChannel(axMarketChannel); } catch (_) {} }
   axMarketSubscriberId = user.id;
   axMarketNoticeIds.clear();
-  const subscribedId = user.id;
-  axMarketChannel = supaClient.channel('ax-market-' + subscribedId)
+  const subscribedId = user.id,epoch=window._accountSessionEpoch||0;
+  axMarketChannel = supaClient.channel('ax-market-' + subscribedId + '-' + epoch)
     .on('postgres_changes', {
       event: '*', schema: 'public', table: 'projects', filter: 'open_market=eq.true'
     }, async payload => {
-      if (!CU || CU.id !== subscribedId || CU.role !== 'freelancer') return;
+      if (!CU || CU.id !== subscribedId || CU.role !== 'freelancer'||(window._accountSessionEpoch||0)!==epoch) return;
       const next = payload.new || {};
       const fresh = !!next.id && next.open_market === true && next.market_ready === true &&
         next.status === 'open' && next.freelancer_id == null;

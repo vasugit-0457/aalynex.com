@@ -2,6 +2,9 @@
 window._accountSessionEpoch = window._accountSessionEpoch || 0;
 function cleanupAccountRealtime() {
   if (typeof axClearPayoutDetails === 'function') axClearPayoutDetails();
+  if (typeof axClearChatSession === 'function') axClearChatSession();
+  if (typeof axClearMarketSession === 'function') axClearMarketSession();
+  if (typeof axEarningsState !== 'undefined') axEarningsState=null;
   if (typeof axClearFinalDeliveries === 'function') axClearFinalDeliveries();
   if (window.axChatV2?.enabled) { try { window.axChatV2.cleanup(); } catch (_) {} }
   clearTimeout(window._rtProjTimer);
@@ -516,8 +519,11 @@ function _resetSignupForm() {
 }
 
 async function loginSuccess(u) {
+  if(window._axObservedAuthUser!==undefined&&window._axObservedAuthUser!==u.id)return;
   const sessionEpoch = ++window._accountSessionEpoch;
   cleanupAccountRealtime();
+  DB.logout();
+  window._paintSig={};
   const ownsSession = () => window._accountSessionEpoch === sessionEpoch && CU && CU.id === u.id;
   resetPremiumSession();
   CU = u;
@@ -662,20 +668,60 @@ else if (CU.role === 'freelancer' && currentFreelancerPage !== 'chat') renderF(c
   }
 }
 
-function logout() {
-  showModal('Log Out', 'Are you sure you want to log out?', async () => {
+// Invalidate before clearing caches so outstanding callbacks cannot repopulate them.
+function axDropAccountSession(){
+  ++window._accountSessionEpoch;
+  ++window._navSeq;
+  cleanupAccountRealtime();
+  resetPremiumSession();
+  CU=null;
+  DB.logout();
+  activeManageProjectId=null;currentChatUserId=null;
+  wfStep=0;selContent='';selFreelancerName=null;selFreelancerIds=[];
+  newProjectDraft={};newProjectFiles=[];_wfPosting=false;
+  currentCreatorPage='home';currentFreelancerPage='home';
+  window._paintSig={};
+  if(typeof axProjectAudience!=='undefined')axProjectAudience='invite';
+  if(typeof axEligibleEditorIds!=='undefined')axEligibleEditorIds.clear();
+  if(typeof _directReqFreelancerId!=='undefined'){_directReqFreelancerId=null;_directReqFreelancerName=null;}
+  for(const id of ['c-main','f-main','modal-body','c-nav-name','c-sb-name','c-sb-avatar','c-sb-role','f-nav-name','f-sb-name','f-sb-avatar','f-sb-role']){
+    const el=document.getElementById(id);if(el)el.textContent='';
+  }
+  for(const id of ['login-pw','su-pw','su-pw2','signup-otp','reset-otp','reset-pw','reset-pw2']){
+    const el=document.getElementById(id);if(el)el.value='';
+  }
+  const modal=document.getElementById('modal-bg');if(modal)modal.classList.remove('show');
+  const confirm=document.getElementById('modal-confirm');if(confirm)confirm.onclick=null;
+  if(typeof closeSidebar==='function'){try{closeSidebar('creator');closeSidebar('freelancer');}catch(_){}}
+  showScreen('screen-landing');
+}
+function axHandleAccountAuthEvent(event,session){
+  const id=session?.user?.id??null;
+  window._axObservedAuthUser=id;
+  if(CU&&(event==='SIGNED_OUT'||id!==CU.id)){
+    axDropAccountSession();
+  }else if(!CU&&event==='SIGNED_OUT'){
     ++window._accountSessionEpoch;
-    cleanupAccountRealtime();
-    resetPremiumSession();
-    CU = null; activeManageProjectId = null; currentChatUserId = null;
-    DB.logout();
-    if (supaClient) {
-      try { await supaClient.auth.signOut(); } catch (_) {}
-    }
-        showScreen('screen-landing');
-    showToast('Logged out successfully', 'info', '');
+  }
+}
+let _logoutBusy=false;
+function logout(){
+  showModal('Log Out','Are you sure you want to log out?',async()=>{
+    if(_logoutBusy)return;
+    _logoutBusy=true;
+    axDropAccountSession();
+    try{
+      if(!supaClient)throw Error('Offline');
+      const {error}=await supaClient.auth.signOut();
+      if(error)throw error;
+      axResetRestoreMarker(false);
+      showToast('Logged out successfully','info','');
+    }catch(_){
+      axResetRestoreMarker(true);
+      showToast('Dashboard cleared, but server sign-out could not be confirmed. Sign in again or retry when online.','err','');
+    }finally{_logoutBusy=false;}
   });
-  document.getElementById('modal-confirm').textContent = 'Log Out';
+  document.getElementById('modal-confirm').textContent='Log Out';
 }
 
 /* ---- FORGOT PASSWORD (OTP based, retry-safe) ---- */
@@ -693,7 +739,7 @@ function axResetRestoreMarker(active){
   try{if(active)window.sessionStorage.setItem('ax-reset-pending','1');else window.sessionStorage.removeItem('ax-reset-pending');}catch(_){}
 }
 function axResetBlocksAuth(){
-  return !!(_resetEmail||_resetBusy||_resetRequestBusy||_resetCleanupBusy||_resetResendBusy);
+  return !!((typeof _logoutBusy!=='undefined'&&_logoutBusy)||_resetEmail||_resetBusy||_resetRequestBusy||_resetCleanupBusy||_resetResendBusy);
 }
 function axClearResetFields(){
   for(const id of ['reset-otp','reset-pw','reset-pw2']){

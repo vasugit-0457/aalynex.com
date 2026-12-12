@@ -4,6 +4,8 @@
 // ════════════════════════════════════
 
 /* ── INIT ── */
+// Synchronous listener: never call Auth methods from inside the callback.
+if(supaClient)supaClient.auth.onAuthStateChange(axHandleAccountAuthEvent);
 async function axRestoreVerifiedSession() {
   if (!supaClient) return false;
   try{if(window.sessionStorage.getItem('ax-reset-pending')==='1')return false;}catch(_){}
