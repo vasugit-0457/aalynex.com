@@ -1353,33 +1353,78 @@ function cViewPayment(id) {
   document.getElementById('modal-confirm').textContent = payable ? 'Pay Now' : 'Close';
 }
 
-async function submitReview() {
-  const rating = document.querySelectorAll('#sr1 span.lit').length;
-  if (!rating) { showToast('Please select a star rating first', 'err', ''); return; }
-  const review = document.getElementById('review-text')?.value || '';
-  const pid = activeManageProjectId;
-  if (!pid) { showToast('No active project found', 'err', ''); return; }
-  const projs = DB.projects(), p = projs.find(x => x.id === pid);
-  if (p) {
-    p.rating = rating;
-    p.review = review;
-    DB.saveProjects(projs);
-    if (supaClient) {
-      const { error } = await supaClient.from('projects').update({ rating: rating, review: review }).eq('id', pid);
-      if (error) { showToast('Review saved locally but DB sync failed: ' + error.message, 'warn', ''); return; }
+// One shared confirmed-save path for both review screens. Do not mark a review
+// saved until the server returns its exact values (or an exact read-back).
+const axReviewInFlight = new Set();
+async function axSubmitProjectReview(pid,rating,review) {
+  if(!Number.isInteger(rating)||rating<1||rating>5||typeof review!=='string'){
+    showToast('Choose 1 to 5 stars first.','err','');return false;
+  }
+  if(!supaClient||!CU?.id||CU.role!=='creator'){
+    showToast('Sign in as the creator to rate the editor.','err','');return false;
+  }
+  const owner=CU.id,epoch=window._accountSessionEpoch;
+  const owns=()=>CU?.id===owner&&CU.role==='creator'&&window._accountSessionEpoch===epoch;
+  const p=DB.projects().find(x=>x.id===pid);
+  if(!p||p.creatorId!==owner||!p.freelancerId||p.freelancerId===owner||p.paid!==true||p.status!=='completed'){
+    showToast('Only the creator of a paid completed project can submit a rating.','err','');return false;
+  }
+  const lock=JSON.stringify([owner,epoch,pid]);
+  if(axReviewInFlight.has(lock))return false;
+  axReviewInFlight.add(lock);
+  const columns='id,creator_id,freelancer_id,status,paid,rating,review';
+  const matches=r=>r?.id===pid&&r.creator_id===owner&&r.freelancer_id===p.freelancerId&&
+    r.status==='completed'&&r.paid===true&&r.rating===rating&&(r.review||'')===review;
+  try{
+    const {data:auth,error:ae}=await supaClient.auth.getSession();
+    if(!owns())return false;
+    if(ae||auth?.session?.user?.id!==owner)throw Error('Session changed. Sign in again.');
+    const {data:proof,error:pe}=await supaClient.functions.invoke('project-media-v2',{body:{action:'payment_status',projectId:pid}});
+    if(!owns())return false;
+    if(pe||proof?.projectId!==pid||proof.verified!==true||proof.paid!==true||proof.paymentHeld===true)
+      throw Error('Verified payment required before rating. If already paid, contact support; do not pay twice.');
+    let row;
+    try{
+      const result=await supaClient.from('projects').update({rating,review})
+        .eq('id',pid).eq('creator_id',owner).eq('freelancer_id',p.freelancerId)
+        .eq('status','completed').eq('paid',true).select(columns).maybeSingle();
+      if(!result.error)row=result.data;
+    }catch(_){}
+    if(!owns())return false;
+    if(!matches(row)){
+      // The update may have committed even if the response was lost.
+      const result=await supaClient.from('projects').select(columns)
+        .eq('id',pid).eq('creator_id',owner).eq('freelancer_id',p.freelancerId).maybeSingle();
+      if(!owns())return false;
+      if(result.error||!matches(result.data))throw Error('Review not confirmed. If a review already exists, contact support; otherwise retry.');
+      row=result.data;
     }
-    showToast(`⭐ Review submitted! ${rating} stars`, 'ok', '');
-    // Re-render so rating UI disappears and "Done" state shows
-    wfStep = 7;
-    renderC('new');
+    const projects=DB.projects(),current=projects.find(x=>x.id===pid);
+    if(!current||current.creatorId!==owner||current.freelancerId!==p.freelancerId)return false;
+    DB.saveProjects(projects.map(x=>x.id===pid?{...x,rating:row.rating,review:row.review||''}:x));
+    showToast('Rating submitted! '+rating+' stars','ok','');
+    return true;
+  }catch(e){
+    if(owns())showToast(e?.message||'Unable to save rating.','err','');
+    return false;
+  }finally{axReviewInFlight.delete(lock);}
+}
+async function submitReview() {
+  const pid=activeManageProjectId;
+  const field=document.getElementById('review-text');
+  if(!pid||!field){showToast('No active project found','err','');return;}
+  const rating=document.querySelectorAll('#sr1 span.lit').length;
+  const ok=await axSubmitProjectReview(pid,rating,field.value||'');
+  if(ok&&activeManageProjectId===pid&&document.getElementById('review-text')===field){
+    wfStep=7;renderC('new');
   }
 }
 
 function cRate() {
   const mine = DB.projects().filter(p => p.creatorId === CU.id && p.freelancerId && p.status !== 'open');
-  const toRate   = mine.filter(p => p.paid && (!p.rating || p.rating === 0));
+  const toRate   = mine.filter(p => p.paid && p.status === 'completed' && (!p.rating || p.rating === 0));
   const awaiting = mine.filter(p => !p.paid);
-  const rated    = mine.filter(p => p.rating && p.rating > 0);
+  const rated    = mine.filter(p => p.paid && p.status === 'completed' && Number.isInteger(p.rating) && p.rating >= 1 && p.rating <= 5);
   const nameOf = (p) => DB.users().find(u => u.id === p.freelancerId)?.name || 'Freelancer';
   const stars  = (n) => '&#9733;'.repeat(n) + '&#9734;'.repeat(5 - n);
 
@@ -1434,23 +1479,12 @@ function cRate() {
 }
 
 async function saveRating(pid) {
-  const rating = document.querySelectorAll(`#sr-${pid} span.lit`).length;
-  if (!rating) { showToast('Choose 1 to 5 stars first.','err',''); return; }
-  if (!supaClient || !CU || CU.role !== 'creator') { showToast('Sign in as the creator to rate the editor.','err',''); return; }
-  const p=DB.projects().find(x=>x.id===pid);
-  if(!p || String(p.creatorId)!==String(CU.id)) { showToast('Project does not belong to this creator.','err',''); return; }
-  try {
-    const {data:proof,error:proofErr}=await supaClient.functions.invoke('project-media-v2',{body:{action:'payment_status',projectId:pid}});
-    if(proofErr||!proof?.verified||!proof?.paid)throw Error('Verified payment required before rating. If already paid, contact support; do not pay twice.');
-    const review=document.getElementById('rev-'+pid)?.value||'';
-    const {data:updated,error:writeErr}=await supaClient.from('projects').update({rating,review}).eq('id',pid).eq('creator_id',CU.id).select('id,rating,review').maybeSingle();
-    if(writeErr||!updated)throw Error('Rating was not saved to the server; please retry.');
-    p.rating=Number(updated.rating);p.review=updated.review||'';
-    DB.saveProjects(DB.projects());
-    showToast(`Rating submitted! ${rating} stars`,'ok','');
-    if(typeof currentChatUserId==='string'&&currentChatUserId && typeof axCheckVerifiedChatPayment==='function') await axCheckVerifiedChatPayment(pid);
-    else renderC('rate');
-  } catch(e) { showToast(e.message||'Unable to save rating.','err',''); }
+  const field=document.getElementById('rev-'+pid);
+  const stars=document.getElementById('sr-'+pid);
+  if(!field||!stars)return;
+  const rating=stars.querySelectorAll('span.lit').length;
+  const ok=await axSubmitProjectReview(pid,rating,field.value||'');
+  if(ok&&currentCreatorPage==='rate'&&document.getElementById('rev-'+pid)===field)renderC('rate');
 }
 
 function cProfile() {
