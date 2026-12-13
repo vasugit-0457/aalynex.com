@@ -1871,11 +1871,10 @@ async function premiumApi(name, payload, ownerId, epoch) {
   const { data: { session } } = await supaClient.auth.getSession();
   if (!CU || CU.id !== ownerId || window._premiumEpoch !== epoch) throw new Error('Account changed. Please reopen checkout.');
   if (!session?.access_token || session.user?.id !== ownerId) throw new Error('Please log in again.');
-  const response = await fetch(SUPABASE_URL + '/functions/v1/' + name, {
+  const {response,data:result} = await axApiJson(SUPABASE_URL + '/functions/v1/' + name, {
     method: 'POST', headers: { 'Content-Type': 'application/json', apikey: SUPABASE_KEY, Authorization: 'Bearer ' + session.access_token },
     body: JSON.stringify(payload),
   });
-  const result = await response.json();
   if (!CU || CU.id !== ownerId || window._premiumEpoch !== epoch) throw new Error('Account changed. Checkout result was not applied.');
   if (!response.ok) throw new Error(result.error || 'Premium service unavailable.');
   return result;
