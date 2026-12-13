@@ -526,6 +526,7 @@ async function loginSuccess(u) {
   window._paintSig={};
   const ownsSession = () => window._accountSessionEpoch === sessionEpoch && CU && CU.id === u.id;
   resetPremiumSession();
+  if (typeof axClearLegacyAIState === 'function') axClearLegacyAIState();
   CU = u;
   DB.setCurrentUser(u);
 
@@ -674,6 +675,7 @@ function axDropAccountSession(){
   ++window._navSeq;
   cleanupAccountRealtime();
   resetPremiumSession();
+  if (typeof axClearLegacyAIState === 'function') axClearLegacyAIState();
   CU=null;
   DB.logout();
   activeManageProjectId=null;currentChatUserId=null;
