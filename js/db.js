@@ -3,21 +3,25 @@
 // ═══════════════════════════════════════════════
 const MemDB = { users: [], projects: [], freelancerStats: [], msgs: {}, attachments: [], currentUser: null };
 
+// Cache revision counters detect local/realtime changes during an asynchronous read.
+const axCacheRevisions = {users:0,projects:0,attachments:0,messages:0};
 const DB = {
+  revision(kind) { return axCacheRevisions[kind] || 0; },
   users()               { return MemDB.users; },
-  saveUsers(data)       { MemDB.users = data; },
+  saveUsers(data)       { MemDB.users = data; axCacheRevisions.users++; },
   projects()            { return MemDB.projects; },
-  saveProjects(data)    { MemDB.projects = data; },
+  saveProjects(data)    { MemDB.projects = data; axCacheRevisions.projects++; },
   freelancerStats()     { return MemDB.freelancerStats; },
   saveFreelancerStats(data) { MemDB.freelancerStats = Array.isArray(data) ? data : []; },
   messages()            { return MemDB.msgs; },
-  saveMessages(data)    { MemDB.msgs = data; },
+  saveMessages(data)    { MemDB.msgs = data; axCacheRevisions.messages++; },
   attachments()         { return MemDB.attachments; },
-  saveAttachments(data) { MemDB.attachments = data; },
+  saveAttachments(data) { MemDB.attachments = data; axCacheRevisions.attachments++; },
 
   currentUser()         { return MemDB.currentUser || null; },
   setCurrentUser(data)  { MemDB.currentUser = data; },
   logout() {
+    for (const key of Object.keys(axCacheRevisions)) axCacheRevisions[key]++;
     MemDB.currentUser = null;
     MemDB.users       = [];
     MemDB.projects    = [];
