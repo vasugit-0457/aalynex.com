@@ -434,14 +434,13 @@ async function _sendAalynexEmail(toUserId, type, projectTitle, projectId) {
     const { data, error } = await supaClient.auth.getSession();
     const session = data?.session;
     if (error || !current() || session?.user?.id !== account || !session.access_token) return false;
-    const response = await fetch(EMAIL_EDGE_URL, {
+    const {response,data:result} = await axApiJson(EMAIL_EDGE_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session.access_token}`, apikey: SUPABASE_KEY },
       body: JSON.stringify({ toUserId, type, projectTitle, projectId })
     });
     if (!current()) return false;
     if (!response.ok) { console.warn('Email notification not confirmed.'); return false; }
-    const result = await response.json();
     return current() && result?.ok === true;
   } catch (_) { if (current()) console.warn('Email notification not confirmed.'); return false; }
 }
