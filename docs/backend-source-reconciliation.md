@@ -95,3 +95,27 @@ Public repository: only reviewed code/SQL without literal credentials or custome
 - Current entrypoint coverage: 24/34; ten missing (five Premium test endpoints, four Content AI endpoints, project-order-test-v3). Test Premium bundles were inspected but intentionally not committed to this public repository because a shared module embeds a test account identifier. Do not publish the identifier or redeploy a modified test bundle without configuration review.
 - Remaining 21 unmatched historical statement arrays recovered into non-executable JSON archive `docs/migration-history-archive/20261110-18-remaining-statements.json`. With Stage 1, all 32 unmatched live history records are archived and verified against stored SQL. The 32 version-filename gaps and seven repo-only versions are still unresolved in the executable migration directory. No replay or migration repair performed.
 - Verification: ten recovered source files matched their deployed counterparts, 21 newly archived history records matched stored statement arrays, executable migration directory unchanged. This is source/provenance verification, not runtime testing. Existing provider credentials, configuration and deployed functions unchanged. Supabase changelog inaccessible; official documentation search consulted. Full rebuild, exact parity of previously tracked functions, migration repair, and privileged RPC review still pending.
+
+## Stage 3 update — 13 December 2026
+
+Four Content AI entrypoints recovered from deployed version 15. The two legacy functions share one implementation, and the two V6 Premium functions share a different implementation under the same deployed relative filename. Store the exact shared implementations as `_shared/content-ai-legacy.ts` and `_shared/content-ai-v6-premium.ts`; each recovered entrypoint changes only its single relative shared-module import. Both families remain separate. No previously tracked file modified. These are repository source recoveries, not deployments.
+
+Current coverage: 28/34 deployed entrypoint directories. Six missing: five Premium test functions (hardcoded test-account identifier in shared runtime) and project-order-test-v3 (hardcoded approved test-project identifier). Neither identifier nor those bundles are published. Future recovery requires an approved private archive or moving the identifiers into explicitly configured server-only environment variables, preserving the test-only allowlist and failing closed when absent. No live or test payment settings changed. No credentials or account/project identifiers exported in this stage; heuristic screening is not a comprehensive secret audit.
+
+### Historical filename reconciliation
+
+All 32 unmatched live history records remain archived. Five of the seven repository-only versions have a plausible counterpart; four exact SQL matches and one related but non-identical file:
+
+| Repository filename | Recorded live version | Comparison |
+|---|---|---|
+| 202611170201_ax_chat_v2_optional_receipts_presence.sql | 20261117163303 | Exact text |
+| 202611180930_add_chat_reply_target.sql | 20261118050922 | Related, not exact; repository wraps FK/trigger creation in existence checks |
+| 202611181500_secure_profile_identity_and_role.sql | 20261118060218 | Exact text |
+| 202611181616_open_market_first_accept.sql | 20261118110759 | Exact text |
+| 202611181710_open_market_notification_resilience.sql | 20261118110911 | Exact text |
+| 202610210101_project_payment_v2.sql | Not established | Review pending |
+| 202610210102_project_payment_recovery_v2.sql | Not established | Review pending |
+
+No filenames renamed, migrations replayed or remote history repaired. Exact matches establish provenance, not safe replay order. A fresh isolated rebuild and migration-plan review are still required. Live reply-validation function inspected: SECURITY INVOKER, fixed search path and no client EXECUTE grants; not a full privileged function review.
+
+Verification: four entrypoints matched after reversing only the import rename; two shared modules matched exactly; four historical SQL text matches and one non-identical comparison; existing repository blobs and executable migration folder unchanged before documentation updates. No provider calls, live runtime, build or full regression testing. Changelog fetch unavailable; official documentation search consulted.
