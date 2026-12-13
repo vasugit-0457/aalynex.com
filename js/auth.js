@@ -285,7 +285,7 @@ async function doLogin() {
     }
 
     let ownPhone = '';
-    try { ownPhone = await axGetOwnPhone(); } catch (e) { console.warn('Own phone unavailable', e); }
+    try { ownPhone = await axGetOwnPhone(); } catch (e) { axDiagnostic('phone_lookup_failed'); }
     const u = {
       id: profile.id,
       name: profile.name || email.split('@')[0],
@@ -313,7 +313,7 @@ async function doLogin() {
     loginSuccess(u);
     showToast(`Welcome back, ${u.name.split(' ')[0]}!`, 'ok', '👋');
   } catch (e) {
-    console.warn('Login error', e);
+    axDiagnostic('login_failed');
     loginFail('Login failed. Please check your connection and try again.');
   }finally{_loginBusy=false;}
 }
