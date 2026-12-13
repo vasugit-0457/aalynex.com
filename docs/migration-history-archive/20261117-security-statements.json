@@ -1,0 +1,83 @@
+{
+  "purpose": "Historical evidence only. Do not execute or use as migrations. Some permissions have been superseded.",
+  "source": "supabase_migrations.schema_migrations",
+  "records": [
+    {
+      "version": "20261117095704",
+      "name": "block_unauthenticated_profiles_read",
+      "statements": [
+        "REVOKE SELECT ON TABLE public.profiles FROM anon;"
+      ]
+    },
+    {
+      "version": "20261117095835",
+      "name": "add_authenticated_own_phone_reader",
+      "statements": [
+        "create or replace function public.ax_my_profile_phone()\nreturns text\nlanguage sql\nstable\nsecurity definer\nset search_path = ''\nas $$\n  select p.phone\n  from public.profiles as p\n  where p.id = (select auth.uid())\n  limit 1\n$$;\nrevoke all on function public.ax_my_profile_phone() from public, anon;\ngrant execute on function public.ax_my_profile_phone() to authenticated;"
+      ]
+    },
+    {
+      "version": "20261117101154",
+      "name": "restrict_authenticated_profiles_to_nonprivate_fields",
+      "statements": [
+        "REVOKE SELECT ON TABLE public.profiles FROM authenticated;\nGRANT SELECT (\n  id, name, role, profession, platform, avatar, created_at,\n  skills, portfolio_links, resume_url, photo_url, experience,\n  specialization, min_price_longform, min_price_reel\n) ON TABLE public.profiles TO authenticated;"
+      ]
+    },
+    {
+      "version": "20261117102007",
+      "name": "harden_public_freelancer_views_with_invoker_rls",
+      "statements": [
+        "-- Preserve existing public freelancer-directory data while applying caller RLS.\n-- Anon can see ONLY the already-public freelancer columns and freelancer rows.\nGRANT SELECT (\n  id, name, profession, avatar, skills, portfolio_links,\n  resume_url, photo_url, experience, created_at, role\n) ON TABLE public.profiles TO anon;\n\n-- Existing unconditional read policies must no longer apply to anon.\n-- Signed-in users retain their exact existing read behavior.\nALTER POLICY \"Profiles viewable by all\" ON public.profiles TO authenticated;\nALTER POLICY profiles_select ON public.profiles TO authenticated;\n\nCREATE POLICY profiles_public_freelancers_read ON public.profiles\n  FOR SELECT TO anon\n  USING (role = 'freelancer');\n\n-- Both public directory/statistics views must enforce the calling role's RLS.\nALTER VIEW public.public_freelancer_profiles SET (security_invoker = true);\nALTER VIEW public.public_freelancer_stats SET (security_invoker = true);\n\n-- Views are public READ-only APIs; do not leave excess grants on them.\nREVOKE ALL ON TABLE public.public_freelancer_profiles FROM anon, authenticated;\nREVOKE ALL ON TABLE public.public_freelancer_stats FROM anon, authenticated;\nGRANT SELECT ON TABLE\n  public.public_freelancer_profiles,\n  public.public_freelancer_stats\nTO anon, authenticated;"
+      ]
+    },
+    {
+      "version": "20261117102639",
+      "name": "limit_anonymous_projects_to_public_stats_inputs",
+      "statements": [
+        "-- Prevent public anonymous visitors from reading private project content.\n-- Public freelancer statistics view reads only freelancer_id/status/rating,\n-- and must keep functioning under its existing security_invoker setting.\nREVOKE SELECT ON TABLE public.projects FROM anon;\nGRANT SELECT (freelancer_id, status, rating) ON TABLE public.projects TO anon;\n-- Prevent anonymous project mutation (project creation requires signed-in user).\nREVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.projects FROM anon;\n-- Preserve existing signed-in project reads while app workflows are audited.\nALTER POLICY projects_select ON public.projects TO authenticated;\n-- Anon may read minimal aggregate input fields for assigned freelancers only.\nCREATE POLICY projects_anon_stats_read ON public.projects\n FOR SELECT TO anon USING (freelancer_id IS NOT NULL);"
+      ]
+    },
+    {
+      "version": "20261117112637",
+      "name": "pin_search_path_on_10_public_functions",
+      "statements": [
+        "-- Stabilize object resolution without changing function bodies, owners,\n-- SECURITY DEFINER flags, trigger bindings, grants or business logic.\n-- All non-system object references in these functions are schema-qualified.\nALTER FUNCTION public.admin_set_role() SET search_path = '';\nALTER FUNCTION public.auto_fill_message_users() SET search_path = '';\nALTER FUNCTION public.can_read_message(uuid) SET search_path = '';\nALTER FUNCTION public.guard_project_settlement() SET search_path = '';\nALTER FUNCTION public.is_admin() SET search_path = '';\nALTER FUNCTION public.is_finance() SET search_path = '';\nALTER FUNCTION public.is_marketing() SET search_path = '';\nALTER FUNCTION public.set_message_delivered_at() SET search_path = '';\nALTER FUNCTION public.touch_service_commissions() SET search_path = '';\nALTER FUNCTION public.touch_updated_at() SET search_path = '';"
+      ]
+    },
+    {
+      "version": "20261117153222",
+      "name": "remove_public_rpc_execute_on_trigger_only_functions",
+      "statements": [
+        "-- Trigger-only helper routines: never intended as direct client RPC endpoints.\n-- Preserve privileged service_role EXECUTE and existing trigger definitions.\nREVOKE ALL ON FUNCTION public.admin_set_role() FROM PUBLIC, anon, authenticated;\nREVOKE ALL ON FUNCTION public.premium_server_write_only() FROM PUBLIC, anon, authenticated;\nREVOKE ALL ON FUNCTION public.set_message_delivered_at() FROM PUBLIC, anon, authenticated;\nREVOKE ALL ON FUNCTION public.touch_service_commissions() FROM PUBLIC, anon, authenticated;\nREVOKE ALL ON FUNCTION public.touch_updated_at() FROM PUBLIC, anon, authenticated;"
+      ]
+    },
+    {
+      "version": "20261117153712",
+      "name": "convert_admin_role_helpers_to_security_invoker",
+      "statements": [
+        "-- Use caller RLS for simple role-read helpers; admin_users has RLS,\n-- and the security-definer is_admin() predicate remains available for RLS.\n-- Admin and non-admin behavior matched in transaction-only simulations.\nALTER FUNCTION public.admin_role() SECURITY INVOKER SET search_path = '';\nALTER FUNCTION public.ax_console_role() SECURITY INVOKER;\nALTER FUNCTION public.is_super() SECURITY INVOKER SET search_path = '';"
+      ]
+    },
+    {
+      "version": "20261117154311",
+      "name": "make_chat_membership_function_security_invoker",
+      "statements": [
+        "-- Conversation membership is enforced by conversations_select RLS.\n-- Keep the function name, signature, fixed search_path and EXECUTE grants.\n-- Only remove owner-level RLS bypass.\nALTER FUNCTION public.can_read_message(uuid) SECURITY INVOKER;"
+      ]
+    },
+    {
+      "version": "20261117154732",
+      "name": "revoke_unsafe_bulk_table_privileges_from_client_roles",
+      "statements": [
+        "-- Remove schema-wide dangerous DDL/bulk deletion permissions from browser roles.\n-- This does NOT change SELECT, INSERT, UPDATE or DELETE, RLS policies,\n-- existing triggers, or service_role grants.\nREVOKE TRUNCATE, TRIGGER, REFERENCES\nON ALL TABLES IN SCHEMA public\nFROM anon, authenticated;"
+      ]
+    },
+    {
+      "version": "20261117155231",
+      "name": "use_caller_rls_for_finance_marketing_role_checks",
+      "statements": [
+        "-- These role-check helpers only read public.admin_users.\n-- Authenticated callers already have SELECT with account-aware RLS.\n-- Preserve function bodies, signatures, search paths and EXECUTE grants.\n-- admin_users_select uses independent SECURITY DEFINER public.is_admin()\n-- (which remains unchanged), so no recursion is introduced.\nALTER FUNCTION public.is_finance() SECURITY INVOKER;\nALTER FUNCTION public.is_marketing() SECURITY INVOKER;"
+      ]
+    }
+  ]
+}
