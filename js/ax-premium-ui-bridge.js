@@ -55,24 +55,22 @@
     }
 
     const owner = account.id;
+    const epoch = window._premiumEpoch, accountEpoch = window._accountSessionEpoch || 0;
     const token = ++requestSequence;
+    const current = () => token === requestSequence && CU && CU.id === owner &&
+      window._premiumEpoch === epoch && (window._accountSessionEpoch || 0) === accountEpoch && currentCreatorPage === page;
     notice(host, 'Checking your Premium access', 'Verifying your current subscription or admin grant. You will not be charged.', null);
     // Avoid showing a checkout link on an expired UI cache or a network error.
     Promise.resolve().then(function () {
-      return supaClient.rpc('has_verified_premium', { p_user_id: owner });
+      return refreshPremiumStatusResult(account);
     }).then(function (result) {
-      if (token !== requestSequence || !CU || CU.id !== owner || currentCreatorPage !== page) return;
-      if (!result || result.error || typeof result.data !== 'boolean') {
-        throw new Error('Could not verify Premium.');
-      }
-      window._premiumActive = result.data;
-      window._premiumUserId = owner;
-      window._premiumCheckedAt = Date.now();
+      if (!current()) return;
+      if (typeof result !== 'boolean') throw new Error('Could not verify Premium.');
       return previous.call(window, page, quiet);
     }).catch(function () {
-      if (token !== requestSequence || !CU || CU.id !== owner || currentCreatorPage !== page) return;
+      if (!current()) return;
       notice(host, 'Premium check unavailable', 'Your membership has not been changed. Please retry. Do not buy a second subscription.', function () {
-        if (CU && CU.id === owner && currentCreatorPage === page) window.renderC(page, quiet);
+        if (current()) window.renderC(page, quiet);
       });
     });
   };
