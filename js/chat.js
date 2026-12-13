@@ -977,7 +977,7 @@ async function getOrCreateConversation(userId1, userId2) {
     .single();
 
   if (error) {
-    console.error('[Chat] Failed to create conversation:', error);
+    axDiagnostic('chat_create_failed');
     return null;
   }
   return created.id;
@@ -1041,7 +1041,7 @@ async function subscribeToConversation(conversationId, otherUserId) {
           )
           .subscribe((status) => {
             if(!owns()||currentConversationId!==cid||currentChatChannel!==ch){try{Promise.resolve(supaClient.removeChannel(ch)).catch(()=>{});}catch(_){}resolve();return;}
-            console.log(`[Chat] ${channelName} → ${status}`);
+            if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') axDiagnostic('chat_subscribe_failed');
             if (status === 'SUBSCRIBED') {
               currentChatChannel = ch;
               resolve();
@@ -1259,7 +1259,7 @@ async function axLegacyAttachmentSendMsg(myId, otherId, overrideFileUrl = null, 
     }
     return {ok:true,id:inserted.id};
   } catch (e) {
-    console.error('[Chat] sendMsg failed:', e);
+    axDiagnostic('chat_send_failed');
     showToast('Message failed to send.', 'err');
     return {ok:false};
   }
