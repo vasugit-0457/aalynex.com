@@ -25,16 +25,43 @@ function s3TrackDownloadAuth(event, session) {
   s3DownloadAuthUser = userId;
 }
 
+// A timeout does not prove the server operation failed. Never auto-retry a mutation.
+async function axApiJson(url, options, timeoutMs = 30000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, {...options, cache:'no-store', signal:controller.signal});
+    let data;
+    try { data = await response.json(); } catch (_) { throw Error('Invalid or unavailable service response.'); }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Invalid service response.');
+    return {response,data};
+  } catch (error) {
+    if (controller.signal.aborted) throw Error('Request timed out. Check the operation status before retrying.');
+    throw error;
+  } finally { clearTimeout(timer); }
+}
+function axIsS3SignedUrl(value) {
+  if (typeof value !== 'string' || /[\u0000-\u001f\u007f\\]/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password &&
+      !url.port && /^(?:[a-z0-9.-]+\.)?s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com(?:\.cn)?$/i.test(url.hostname) &&
+      !!url.searchParams.get('X-Amz-Signature');
+  } catch (_) { return false; }
+}
 async function s3Upload(file, folder) {
   // ✅ FIX: Session token lo, anon key nahi
-  const { data: { session } } = await supaClient.auth.getSession();
-  if (!session) throw new Error('User not logged in');
+  const owner = CU?.id, epoch = window._accountSessionEpoch || 0, authEpoch = s3DownloadAuthEpoch;
+  const current = () => !!owner && CU?.id === owner && (window._accountSessionEpoch || 0) === epoch && s3DownloadAuthEpoch === authEpoch;
+  const { data, error } = await supaClient.auth.getSession();
+  const session = data?.session;
+  if (error || !current() || session?.user?.id !== owner || !session.access_token) throw Error('Sign in required.');
 
   const safeName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
-  const fileName = `${folder}/${CU.id}_${Date.now()}_${safeName}`;
+  const fileName = `${folder}/${owner}_${Date.now()}_${safeName}`;
 
   // Step 1: Edge Function se presigned upload URL lo
-  const res = await fetch(S3_EDGE_URL, {
+  const {response:res,data:sign} = await axApiJson(S3_EDGE_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -43,7 +70,9 @@ async function s3Upload(file, folder) {
     body: JSON.stringify({ action: 'upload', fileName, fileType: file.type })
   });
   if (!res.ok) throw new Error(`S3 URL Error: ${res.status}`);
-  const { uploadUrl, key } = await res.json();
+  const { uploadUrl, key } = sign;
+  if (!current() || !axIsS3SignedUrl(uploadUrl) || typeof key !== 'string' ||
+      !key.startsWith('users/'+owner+'/') || key.includes('..') || key.includes('/projects/')) throw Error('Invalid or expired upload authorization.');
 
   // Step 2: Directly PUT to S3
   const uploadRes = await fetch(uploadUrl, {
@@ -52,6 +81,7 @@ async function s3Upload(file, folder) {
     body: file
   });
   if (!uploadRes.ok) throw new Error(`S3 Upload Error: ${uploadRes.status}`);
+  if (!current()) throw Error('Account changed; upload was not attached.');
 
   return key; // ← Yeh DB mein store hoga
 }
@@ -69,7 +99,7 @@ async function s3GetUrl(fileKey) {
   const session = data?.session;
   if (error || !session?.user?.id || !session.access_token || !stillCurrent()) return null;
 
-  const res = await fetch(S3_EDGE_URL, {
+  const {response:res,data:sign} = await axApiJson(S3_EDGE_URL, {
     method: 'POST',
     cache: 'no-store',
     headers: {
@@ -80,8 +110,8 @@ async function s3GetUrl(fileKey) {
   });
   if (!stillCurrent()) return null;
   if (!res.ok) { console.error('[S3] get-s3-url DOWNLOAD failed — HTTP ' + res.status + ' (check Edge Function CORS / origin allowlist for this domain)'); return null; }
-  const { downloadUrl } = await res.json();
-  if (!stillCurrent() || typeof downloadUrl !== 'string' || !downloadUrl) return null;
+  const { downloadUrl } = sign;
+  if (!stillCurrent() || !axIsS3SignedUrl(downloadUrl)) return null;
 
   // A response issued to an earlier session must never reach the new account.
   const latest = await supaClient.auth.getSession();
