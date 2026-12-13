@@ -1,3 +1,6 @@
 
 # Supabase CLI local cache; not application source.
 /supabase/.temp/
+
+# macOS Finder metadata; never include in source control.
+.DS_Store
