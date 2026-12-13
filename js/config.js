@@ -98,7 +98,12 @@ function isS3Key(str) {
 
 let supaClient;
 try {
-  if (!window.supabaseClient) {
+  if (document.getElementById('delete-account-form')) {
+    // The public deletion form must never replace or persist the dashboard session.
+    supaClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+      auth: { storageKey: 'aalynex-deletion-request-auth', persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
+    });
+  } else if (!window.supabaseClient) {
     supaClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
     window.supabaseClient = supaClient;
   } else {
