@@ -43,7 +43,10 @@ const THUMB_LANGS = ['Hinglish', 'Hindi', 'English', 'Tamil', 'Telugu', 'Bengali
 /* ---------- small utils ---------- */
 function _thumbOpts(arr, sel) { return arr.map(function (o) { return '<option' + (o === sel ? ' selected' : '') + '>' + escapeHtml(o) + '</option>'; }).join(''); }
 function _thumbQuotaInner() {
-  if (window._thumbQuota) return '<b style="color:var(--accent);">' + window._thumbQuota.remaining + '</b> of ' + window._thumbQuota.limit + ' left this month';
+  if (window._thumbQuota) {
+    const remaining = axNonnegativeCount(window._thumbQuota.remaining), limit = axNonnegativeCount(window._thumbQuota.limit);
+    if (remaining !== null && limit !== null && remaining <= limit) return '<b style="color:var(--accent);">' + remaining + '</b> of ' + limit + ' left this month';
+  }
   return '<b style="color:var(--accent);">15</b> AI thumbnails / month';
 }
 function _refreshThumbQuota() { const el = document.getElementById('thumb-quota'); if (el) el.innerHTML = _thumbQuotaInner(); }
@@ -71,10 +74,11 @@ function _san(d) {
 }
 
 function _prepThumbImages(designs) {
+  const scope = axCaptureAccountScope();
   designs.forEach(function (d, i) {
     if (!d.imageDataUrl) return;
     const im = new Image();
-    im.onload = function () { renderThumbCanvas(i); };
+    im.onload = function () { if (scope.current() && window._thumbLast?.[i] === d) renderThumbCanvas(i); };
     im.onerror = function () {};
     im.src = validatedRasterDataUrl(d.imageDataUrl);
     d._img = im;
@@ -155,7 +159,7 @@ function renderThumbMaker() {
     return head
       + '<div style="background:var(--surface);border:1px solid var(--glass-border);border-radius:var(--radius-lg);padding:28px;max-width:520px;box-shadow:var(--shadow-sm);margin-top:14px;">'
       +   '<div style="font-weight:700;font-size:1.05rem;color:var(--text);margin-bottom:8px;">This is a Premium feature</div>'
-      +   '<p style="font-size:.86rem;color:var(--text-2);line-height:1.6;margin:0 0 6px;">The AI Thumbnail Maker comes with <b>Aalynex Premium (Rs.' + price + '/month)</b>.</p>'
+      +   '<p style="font-size:.86rem;color:var(--text-2);line-height:1.6;margin:0 0 6px;">The AI Thumbnail Maker comes with <b>Aalynex Premium (Rs.' + escapeHtml(price) + '/month)</b>.</p>'
       +   '<p style="font-size:.82rem;color:var(--text-3);margin:0 0 18px;">Premium members can generate <b>15 AI thumbnail sets</b> every month (editing &amp; downloading are unlimited).</p>'
       +   '<button class="btn btn-primary" onclick="openPremiumModal()">Unlock Premium</button>'
       + '</div>';
@@ -205,18 +209,21 @@ function _thumbPhotoUI() {
 function _updatePhotoUI() { const el = document.getElementById('thumb-photo-ui'); if (el) el.innerHTML = _thumbPhotoUI(); }
 
 function onThumbPhoto(input) {
-  const f = input.files && input.files[0]; if (!f) return;
+  const scope = axCaptureAccountScope();
+  const f = input.files && input.files[0]; if (!f || !scope.current()) return;
   if (!/^image\/(?:png|jpe?g|webp|gif)$/i.test(f.type)) { showToast('Please select a PNG, JPEG, WebP or GIF image', 'warn', ''); return; }
   if (f.size > 12 * 1024 * 1024) { showToast('Image too large (max 12MB)', 'warn', ''); return; }
   const rd = new FileReader();
   rd.onload = function () {
+    if (!scope.current() || !validatedRasterDataUrl(rd.result)) return;
     const img = new Image();
     img.onload = function () {
+      if (!scope.current()) return;
       let cut = null; try { cut = _cutoutPhoto(img); } catch (e) { cut = null; }
       window._thumbPhoto = { dataUrl: rd.result, img: img, cutout: cut, isCut: !!cut };
       _updatePhotoUI(); _ensureFont().then(renderAllThumbCanvases);
     };
-    img.onerror = function () { showToast('Could not read that image', 'err', ''); };
+    img.onerror = function () { if (scope.current()) showToast('Could not read that image', 'err', ''); };
     img.src = rd.result;
   };
   rd.readAsDataURL(f);
@@ -263,10 +270,13 @@ function renderThumbCanvas(i) { const c = document.getElementById('thumb-canvas-
 
 /* ---------- DOWNLOAD + CANVA ---------- */
 function downloadThumb(i) {
-  const c = document.getElementById('thumb-canvas-' + i); if (!c) return;
+  const scope = axCaptureAccountScope();
+  const design = window._thumbLast?.[i];
+  const c = document.getElementById('thumb-canvas-' + i); if (!c || !design || !scope.current()) return;
   const finish = function (blob) {
+    if (!blob || !scope.current()) return;
     const url = URL.createObjectURL(blob), a = document.createElement('a');
-    const base = (_san(window._thumbLast[i]).headline || 'thumbnail').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'thumbnail';
+    const base = (_san(design).headline || 'thumbnail').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'thumbnail';
     a.href = url; a.download = 'aalynex-' + base + '.png'; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
     if (typeof showToast === 'function') showToast('Thumbnail downloaded', 'ok', '');
@@ -275,7 +285,7 @@ function downloadThumb(i) {
 }
 function openThumbInCanva(i) {
   downloadThumb(i);
-  try { window.open('https://www.canva.com/design?create&type=YouTube-Thumbnail', '_blank'); } catch (e) {}
+  try { window.open('https://www.canva.com/design?create&type=YouTube-Thumbnail', '_blank', 'noopener,noreferrer'); } catch (e) {}
   if (typeof showToast === 'function') showToast('PNG downloaded - ab Canva me "Upload" karke edit karo', 'ok', '');
 }
 
@@ -417,6 +427,7 @@ function drawThumb(canvas, design) {
 /* ---------- GENERATE (AI call - uses 1 credit) ---------- */
 async function generateThumbnails() {
   if (!supaClient || !CU) { showToast('Please log in again.', 'err', ''); return; }
+  const scope = axCaptureAccountScope();
   const topic = (document.getElementById('thumb-topic').value || '').trim();
   if (!topic) { showToast('Enter your video topic first.', 'warn', ''); return; }
   const btn = document.getElementById('thumb-gen-btn');
@@ -432,19 +443,23 @@ async function generateThumbnails() {
   if (results) results.innerHTML = '<div style="padding:26px;text-align:center;color:var(--text-3);font-size:.85rem;">Painting your MrBeast-style thumbnails... (AI images take ~15-30s)</div>';
   try {
     const sess = await supaClient.auth.getSession();
-    const token = sess && sess.data && sess.data.session ? sess.data.session.access_token : '';
+    if (!scope.current()) return;
+    const session = sess?.data?.session;
+    if (sess.error || session?.user?.id !== scope.id || !session.access_token) throw Error('Session unavailable');
+    const token = session.access_token;
     const res = await fetch(THUMB_SUGGEST_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
       body: JSON.stringify(payload),
     });
     const data = await res.json().catch(function () { return {}; });
+    if (!scope.current()) return;
     if (!res.ok) {
       if (results) results.innerHTML = window._thumbLast ? renderThumbCards(window._thumbLast) : '';
       if (data.error === 'premium_required') { showToast('Premium required for this feature.', 'warn', ''); if (typeof openPremiumModal === 'function') openPremiumModal(); }
       else if (data.error === 'quota_exceeded') { window._thumbQuota = { used: data.used, limit: data.limit, remaining: 0 }; _refreshThumbQuota(); showToast(data.message || 'Monthly limit reached.', 'warn', ''); }
       else showToast(data.detail || data.message || data.error || 'Could not generate. Please retry.', 'err', '');
-      _ensureFont().then(renderAllThumbCanvases); return;
+      _ensureFont().then(() => { if (scope.current()) renderAllThumbCanvases(); }); return;
     }
     const designs = Array.isArray(data.designs) ? data.designs.map(_san) : [];
     if (!designs.length) { showToast('AI returned nothing. Please try again.', 'err', ''); return; }
@@ -452,11 +467,12 @@ async function generateThumbnails() {
     _prepThumbImages(window._thumbLast);
     if (data.limit != null) { window._thumbQuota = { used: data.used, limit: data.limit, remaining: data.remaining }; _refreshThumbQuota(); }
     if (results) results.innerHTML = renderThumbCards(designs);
-    await _ensureFont(); renderAllThumbCanvases();
+    await _ensureFont(); if (!scope.current()) return; renderAllThumbCanvases();
     showToast('Thumbnails ready - customise & download!', 'ok', '');
   } catch (e) {
+    if (!scope.current()) return;
     if (results) results.innerHTML = window._thumbLast ? renderThumbCards(window._thumbLast) : '';
     showToast('Network error. Please retry.', 'err', '');
-    _ensureFont().then(renderAllThumbCanvases);
-  } finally { btn.disabled = false; btn.textContent = old; btn.classList.remove('btn-loading'); }
+    _ensureFont().then(() => { if (scope.current()) renderAllThumbCanvases(); });
+  } finally { if (scope.current()) { btn.disabled = false; btn.textContent = old; btn.classList.remove('btn-loading'); } }
 }

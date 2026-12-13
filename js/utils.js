@@ -290,9 +290,25 @@ function escapeHtml(value) {
 }
 
 // Return a raw, validated URL for DOM properties. Keep encoding separate.
+// Capture the account epoch before asynchronous UI work.
+function axCaptureAccountScope() {
+  const id = CU?.id, epoch = window._accountSessionEpoch || 0;
+  return { id, current: () => !!id && CU?.id === id && (window._accountSessionEpoch || 0) === epoch };
+}
+function axClearLegacyAIState() {
+  for (const key of ['_aiSuggestLast','_aiSuggestQuota','_aiSuggestHistory','_thumbLast','_thumbQuota','_thumbPhoto']) window[key] = null;
+}
+function axNonnegativeCount(value) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value))) return null;
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
 function validatedHttpUrl(value) {
-  const raw = String(value == null ? '' : value).trim();
-  if (!/^https?:\/\//i.test(raw) || /[\u0000-\u001f\u007f]/.test(raw)) return '';
+  const input = String(value == null ? '' : value);
+  if (/[\u0000-\u001f\u007f\\]/.test(input)) return '';
+  const raw = input.trim();
+  if (!/^https?:\/\//i.test(raw)) return '';
   try {
     const url = new URL(raw);
     if (!['https:', 'http:'].includes(url.protocol) || !url.hostname || url.username || url.password) return '';
@@ -303,7 +319,8 @@ function validatedHttpUrl(value) {
 // Safe HTML href value; arbitrary data:, javascript:, relative/protocol-relative URLs are rejected.
 function safeUrl(value) {
   const raw = String(value == null ? '' : value).trim();
-  const http = validatedHttpUrl(raw);
+  if (/[\u0000-\u001f\u007f\\]/.test(String(value == null ? '' : value))) return '#';
+  const http = validatedHttpUrl(value);
   if (http) return escapeHtml(http);
   if (/^mailto:[^\s<>"'?#]+@[^\s<>"'?#]+$/i.test(raw) && !/%(?:0a|0d)/i.test(raw)) return escapeHtml(raw);
   return '#';

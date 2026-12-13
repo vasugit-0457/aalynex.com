@@ -94,6 +94,7 @@ function renderAISuggest() {
 
 async function generateAISuggestions() {
   if (!supaClient || !CU) { showToast('Please log in again.', 'err', ''); return; }
+  const scope = axCaptureAccountScope();
   const btn = document.getElementById('ais-gen-btn');
   const results = document.getElementById('ais-results');
   const category = (document.getElementById('ais-category').value || '').trim();
@@ -121,13 +122,15 @@ async function generateAISuggestions() {
 
   try {
     const { data: { session } } = await supaClient.auth.getSession();
-    if (!session || !session.access_token) { throw new Error('Your session expired. Please log in again.'); }
+    if (!scope.current()) return;
+    if (!session || session.user?.id !== scope.id || !session.access_token) { throw new Error('Your session expired. Please log in again.'); }
     const res = await fetch(AI_SUGGEST_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session.access_token}` },
       body: JSON.stringify(payload),
     });
     const data = await res.json();
+    if (!scope.current()) return;
 
     if (!res.ok) {
       if (data.error === 'premium_required') { window._aiSuggestLast = null; if (results) results.innerHTML = ''; showToast('Premium is required for this feature.', 'warn', ''); if (typeof openPremiumModal === 'function') openPremiumModal(); return; }
@@ -136,7 +139,7 @@ async function generateAISuggestions() {
     }
 
     window._aiSuggestQuota = { used: data.used, limit: data.limit, remaining: data.remaining };
-    window._aiSuggestLast = data.suggestions || [];
+    window._aiSuggestLast = Array.isArray(data.suggestions) ? data.suggestions.filter(s => s && typeof s === 'object' && !Array.isArray(s)) : [];
     if (results) results.innerHTML = renderAISuggestionCards(window._aiSuggestLast);
 
     const qEl = document.getElementById('ais-quota');
@@ -145,10 +148,11 @@ async function generateAISuggestions() {
     showToast(`${window._aiSuggestLast.length} ideas ready — ${data.remaining} left this month`, 'ok', '');
     loadAISuggestHistory();
   } catch (e) {
+    if (!scope.current()) return;
     console.error(e);
     if (results) results.innerHTML = `<div style="color:var(--red);font-size:.85rem;padding:14px;background:rgba(220,38,38,.06);border:1px solid rgba(220,38,38,.2);border-radius:var(--radius-lg);">${escapeHtml(e.message || 'Something went wrong. Please try again.')}</div>`;
   } finally {
-    if (btn) { btn.disabled = false; btn.classList.remove('btn-loading'); btn.textContent = 'Generate ideas'; }
+    if (scope.current() && btn) { btn.disabled = false; btn.classList.remove('btn-loading'); btn.textContent = 'Generate ideas'; }
   }
 }
 
@@ -191,16 +195,20 @@ function renderAISuggestionCards(list) {
 }
 
 async function loadAISuggestHistory() {
-  if (!supaClient) return;
+  if (!supaClient || !CU?.id) return;
+  const scope = axCaptureAccountScope();
   try {
     const { data, error } = await supaClient
       .from('ai_suggestions')
       .select('id, created_at, inputs, suggestions')
+      .eq('user_id', scope.id)
       .order('created_at', { ascending: false })
       .limit(20);
-    window._aiSuggestHistory = error ? [] : (data || []);
+    if (!scope.current()) return;
+    window._aiSuggestHistory = error ? [] : (Array.isArray(data) ? data : []);
     if (error) console.warn('AI history load failed:', error.message);
   } catch (e) {
+    if (!scope.current()) return;
     console.warn(e);
     window._aiSuggestHistory = [];
   }
