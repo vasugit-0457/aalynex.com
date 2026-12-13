@@ -15,13 +15,13 @@ This is a reconstructed tracker of the original 67 numbered items from the Decem
 
 | Status | Count |
 |---|---:|
-| Targeted fix verified | 20 |
+| Targeted fix verified | 22 |
 | Partial | 23 |
-| Pending | 20 |
+| Pending | 18 |
 | Blocked / external verification | 4 |
 | Total | 67 |
 
-Targeted closure 20/67 (29.85%). Remaining original items 47, including partial and blocked. These are work items, not confirmed vulnerabilities. All 67 still subject to appropriate release/regression verification.
+Targeted closure 22/67 (32.84%). Remaining original items 45, including partial and blocked. These are work items, not confirmed vulnerabilities. All 67 still subject to appropriate release/regression verification.
 
 ## Master checklist
 
@@ -74,7 +74,7 @@ Targeted closure 20/67 (29.85%). Remaining original items 47, including partial 
 | 45 | Multi-tab consistency | Targeted fix verified | [#53](https://github.com/vasugit-0457/aalynex.com/pull/53) | Auth-event-driven cleanup and same-account refresh behavior targeted; live multi-tab test pending. |
 | 46 | OTP/reset edge cases | Targeted fix verified | [#51](https://github.com/vasugit-0457/aalynex.com/pull/51), [#52](https://github.com/vasugit-0457/aalynex.com/pull/52) | Email verification and reset lifecycle tests. |
 | 47 | Oversized landing scripts | Pending | — | 23 local JS references still in index.html. |
-| 48 | Duplicate content-ai.css | Pending | — | Current index.html contains two references; confirmed. |
+| 48 | Duplicate content-ai.css | Targeted fix verified | [#70](https://github.com/vasugit-0457/aalynex.com/pull/70) | Earlier unversioned link removed; final versioned link and CSS source retained. Source checks passed; browser visual regression pending. |
 | 49 | CSS override layers | Pending | — | Style consolidation and visual regression not completed. |
 | 50 | Lazy loading | Pending | — | Landing still loads dashboard/AI/payment scripts; defer only with regression checks. |
 | 51 | Unpinned SDK | Pending | — | Current index.html loads @supabase/supabase-js@2; confirmed. |
@@ -91,13 +91,13 @@ Targeted closure 20/67 (29.85%). Remaining original items 47, including partial 
 | 62 | Missing automated CI workflow | Pending | — | No .github/workflows entries found in current main tree. |
 | 63 | Missing complete browser E2E suite | Pending | — | Targeted tests exist; full authenticated browser/mobile/payment suite not verified. |
 | 64 | Missing detailed README setup/deployment docs | Pending | [#68](https://github.com/vasugit-0457/aalynex.com/pull/68) | Recovery runbook added; current README remains two lines. |
-| 65 | .DS_Store present | Pending | — | Root .DS_Store confirmed in current main tree. |
+| 65 | .DS_Store present | Targeted fix verified | [#70](https://github.com/vasugit-0457/aalynex.com/pull/70) | Tracked metadata removed; .gitignore excludes future occurrences. Tree checked. |
 | 66 | Production security headers | Partial | [#63](https://github.com/vasugit-0457/aalynex.com/pull/63) | Vercel baseline configured; live headers and strict script CSP compatibility pending. |
 | 67 | AI API quota, concurrency and abuse protection | Partial | [#59](https://github.com/vasugit-0457/aalynex.com/pull/59), [#60](https://github.com/vasugit-0457/aalynex.com/pull/60), [#63](https://github.com/vasugit-0457/aalynex.com/pull/63) | Legacy AI/Smart Finding atomic quotas; V6 alternate endpoints, Analyzer, live load and retention pending. |
 
 ## Execution order
 
-1. Close independent quick wins #48 and #65; verify current source first. Keep UI unchanged.
+1. Completed: independent quick wins #48 and #65 (PR #70).
 2. #31, #38, #39, #04: reconcile actual deployed API/RPC permissions and source; never disable legacy endpoints without caller compatibility verification.
 3. #29, #30, #32, #33, #35, #12/#34: payment and storage recovery, external approval/access, non-destructive inventory, and controlled live tests; do not automatically enable billing/recovery or delete objects.
 4. #18–#27, #42, #52–#56: targeted sync, pagination, recovery and rendering gaps.
