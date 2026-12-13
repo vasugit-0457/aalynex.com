@@ -1577,28 +1577,33 @@ function fisherYatesShuffle(arr) {
   return a;
 }
 
+function axBrowseSearchText(value) {
+  return typeof value === 'string' ? value.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim() : '';
+}
+function axBrowseSkills(profile) {
+  return Array.isArray(profile.skills) ? profile.skills.filter(s => typeof s === 'string' && s.trim()) : [];
+}
+function axBrowseEligibleEditors(users, search, managedOnly) {
+  const term = axBrowseSearchText(search);
+  const unique = new Map();
+  for (const u of Array.isArray(users) ? users : []) {
+    if (!u || typeof u.id !== 'string' || !u.id || u.role !== 'freelancer') continue;
+    unique.set(u.id, u);
+  }
+  return [...unique.values()].filter(f =>
+    (!managedOnly || f.is_managed_editor === true) &&
+    (!term || [f.name, f.profession, f.specialization, ...axBrowseSkills(f)].some(v => axBrowseSearchText(v).includes(term)))
+  );
+}
 function hybridQualityScore(f) {
   const stats = axFreelancerStats(f.id);
-  const skillBonus = Math.min((f.skills || []).length, 5) * 0.2;
-  const portfolioBonus = (f.portfolio_links && Object.values(f.portfolio_links).some(v => v && v.trim())) ? 0.5 : 0;
+  const skillBonus = Math.min(axBrowseSkills(f).length, 5) * 0.2;
+  const portfolioBonus = (f.portfolio_links && typeof f.portfolio_links === 'object' && Object.values(f.portfolio_links).some(v => typeof v === 'string' && v.trim())) ? 0.5 : 0;
   return (stats.avgRating * 2) + stats.completedCount + skillBonus + portfolioBonus;
 }
 
 function cBrowseFreelancers() {
-  const term = (_browseSearch || '').toLowerCase();
-  let list = DB.users().filter(u => u.role === 'freelancer');
-
-  if (term) {
-    list = list.filter(f =>
-      (f.name || '').toLowerCase().includes(term) ||
-      (f.profession || '').toLowerCase().includes(term) ||
-      (f.skills || []).some(s => (s || '').toLowerCase().includes(term))
-    );
-  }
-
-  if (_browseManagedOnly) {
-    list = list.filter(f => f.is_managed_editor);
-  }
+  let list = axBrowseEligibleEditors(DB.users(), _browseSearch, _browseManagedOnly);
 
   const statOf = (f) => axFreelancerStats(f.id);
 
