@@ -409,36 +409,37 @@ function contentIcon(t) { return contentIconSvg(t); }
 /* ── EMAIL NOTIFICATION HELPERS (Resend via Supabase Edge Function) ── */
 const EMAIL_EDGE_URL = 'https://sfzbrygqpodjinhpagaz.supabase.co/functions/v1/send-email';
 
-async function _sendAalynexEmail(toUserId, subject, html) {
-  if (!supaClient || !toUserId) return;
+async function _sendAalynexEmail(toUserId, type, projectTitle, projectId) {
+  if (!supaClient || !toUserId || !CU?.id) return false;
+  const account = CU.id, epoch = window._accountSessionEpoch || 0;
+  const current = () => CU?.id === account && (window._accountSessionEpoch || 0) === epoch;
   try {
-    const { data: { session } } = await supaClient.auth.getSession();
-    await fetch(EMAIL_EDGE_URL, {
+    const { data, error } = await supaClient.auth.getSession();
+    const session = data?.session;
+    if (error || !current() || session?.user?.id !== account || !session.access_token) return false;
+    const response = await fetch(EMAIL_EDGE_URL, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${session?.access_token || SUPABASE_KEY}`
-      },
-      body: JSON.stringify({ toUserId, subject, html })
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session.access_token}`, apikey: SUPABASE_KEY },
+      body: JSON.stringify({ toUserId, type, projectTitle, projectId })
     });
-  } catch (e) { console.warn('Email send failed:', e); }
+    if (!current()) return false;
+    if (!response.ok) { console.warn('Email notification not confirmed.'); return false; }
+    const result = await response.json();
+    return current() && result?.ok === true;
+  } catch (_) { if (current()) console.warn('Email notification not confirmed.'); return false; }
 }
 
-function sendProjectNotificationEmail(freelancerId, title, budget, deadline, contentType) {
-  _sendAalynexEmail(freelancerId, `New project request: ${title}`,
-    `<p>You have a new project request on Aalynex.</p><p><b>${escapeHtml(title)}</b><br>Budget: ₹${escapeHtml(fmt(budget))}<br>Type: ${escapeHtml(contentType)}<br>Deadline: ${escapeHtml(fmtDate(deadline))}</p>`);
+function sendProjectNotificationEmail(freelancerId, title, budget, deadline, contentType, projectId) {
+  return _sendAalynexEmail(freelancerId, 'project_request', title, projectId);
 }
-function sendAcceptanceNotificationEmail(creatorId, title, budget, deadline, contentType) {
-  _sendAalynexEmail(creatorId, `Your project was accepted: ${title}`,
-    `<p>An editor accepted your project on Aalynex.</p><p><b>${escapeHtml(title)}</b><br>Budget: ₹${escapeHtml(fmt(budget))}<br>Type: ${escapeHtml(contentType)}<br>Deadline: ${escapeHtml(fmtDate(deadline))}</p>`);
+function sendAcceptanceNotificationEmail(creatorId, title, budget, deadline, contentType, projectId) {
+  return _sendAalynexEmail(creatorId, 'project_accepted', title, projectId);
 }
-function sendFinalUploadNotificationEmail(creatorId, title) {
-  _sendAalynexEmail(creatorId, `Final video delivered: ${title}`,
-    `<p>Your editor uploaded the final edited video for <b>${escapeHtml(title)}</b>. Log in to review, approve & pay.</p>`);
+function sendFinalUploadNotificationEmail(creatorId, title, projectId) {
+  return _sendAalynexEmail(creatorId, 'final_uploaded', title, projectId);
 }
-function sendPaymentDoneEmail(freelancerId, title, amount, rating) {
-  _sendAalynexEmail(freelancerId, `Payment received: ${title}`,
-    `<p>Payment of ₹${escapeHtml(fmt(amount))} for <b>${escapeHtml(title)}</b> is complete.${escapeHtml(rating ? ` Rating: ${rating}★` : '')}</p>`);
+function sendPaymentDoneEmail(freelancerId, title, amount, rating, projectId) {
+  return _sendAalynexEmail(freelancerId, 'payment_done', title, projectId);
 }
 /* ---- THEME (dark / light) ---- */
 /* The two icons live in the markup as <svg class="ic-moon"> and <svg class="ic-sun">

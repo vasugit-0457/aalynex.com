@@ -383,7 +383,7 @@ async function acceptProject(id) {
     }
     // Do not send duplicate acceptance emails for read-back recovery.
     if (newlyAccepted && row && assignedToMe(row) && row.creator_id) {
-      try { sendAcceptanceNotificationEmail(row.creator_id, row.title, row.budget, row.deadline, row.content_type); }
+      try { sendAcceptanceNotificationEmail(row.creator_id, row.title, row.budget, row.deadline, row.content_type, projectId); }
       catch (_) { /* confirmed assignment is independent of email delivery */ }
     }
     showToast(newlyAccepted ? 'Project accepted! Open Ongoing to view creator files.' :
@@ -951,7 +951,7 @@ async function uploadFinalVideo(pid) {
     await axRunFinalDelivery(d,progress);
     axFinalAssert(d);
     saved=true;axFinalDeliveries.delete(key);
-    try{Promise.resolve(sendFinalUploadNotificationEmail(d.otherId,d.title)).catch(()=>{});}catch(_){}
+    try{Promise.resolve(sendFinalUploadNotificationEmail(d.otherId,d.title,d.pid)).catch(()=>{});}catch(_){}
     if(editing()){
       closeModal();showToast('Final video uploaded and sent to creator!','ok','');
       fPage('upload',document.querySelector('[data-page="upload"]'));

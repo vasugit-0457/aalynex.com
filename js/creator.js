@@ -1103,7 +1103,7 @@ function wfN() {
 
           if (newProjectFiles_copy.length === 0) {
             // No files to upload — market is published atomically with creation.
-            if (!postingToMarket) for (const fid of selFreelancerIds) sendProjectNotificationEmail(fid, newP.title, newP.budget, newP.deadline, newP.contentType);
+            if (!postingToMarket) for (const fid of selFreelancerIds) sendProjectNotificationEmail(fid, newP.title, newP.budget, newP.deadline, newP.contentType, newP.id);
             showToast(postingToMarket ? 'Published to Open Market!' : 'Project Requests Sent! Waiting for a freelancer.', 'ok', '');
             activeManageProjectId = null;
             newProjectFiles = [];
@@ -1167,7 +1167,7 @@ function wfN() {
             showToast(postingToMarket ? 'Published to Open Market!' : 'Project Requests Sent! Waiting for a freelancer.', 'ok', '');
             for (const fid of (postingToMarket ? [] : selFreelancerIds)) {
               sendProjectNotificationEmail(
-                fid, newP.title, newP.budget, newP.deadline, newP.contentType
+                fid, newP.title, newP.budget, newP.deadline, newP.contentType, newP.id
               );
             }
             activeManageProjectId = null;
@@ -1757,7 +1757,7 @@ async function submitDirectRequest() {
       DB.saveProjects(DB.projects().filter(x => x.id !== newP.id));
       return;
     }
-    sendProjectNotificationEmail(_directReqFreelancerId, title, budget, deadline, contentType);
+    sendProjectNotificationEmail(_directReqFreelancerId, title, budget, deadline, contentType, newP.id);
   }
 
   showToast(`Request sent to ${_directReqFreelancerName || 'editor'}!`, 'ok', '🎉');
