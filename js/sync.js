@@ -136,7 +136,7 @@ DB.saveUsers(localUsers);
       .select('freelancer_id,completed_projects,avg_rating,total_reviews,recent_completed_7d,recent_rated_7d');
     if (!ownsSession()) return;
     if (coreCurrent() && !statsError && Array.isArray(statsRows)) DB.saveFreelancerStats(statsRows);
-    else { coreOk = false; if (statsError) console.warn('Public freelancer stats unavailable', statsError); }
+    else { coreOk = false; if (statsError) axDiagnostic('stats_sync_failed'); }
 
     // Once RLS is tightened, only owned/assigned/invited projects will be returned.
     const projectRevision = DB.revision('projects');
@@ -156,7 +156,7 @@ DB.saveUsers(localUsers);
       mapped.sort((a, b) => (a.createdAt - b.createdAt) || String(a.id).localeCompare(String(b.id)));
 DB.saveProjects(mapped);
       if (u.role === 'freelancer' && typeof axEnsureOpenMarketRealtime === 'function') axEnsureOpenMarketRealtime(u);
-    } else { coreOk = false; if (projectSyncError) console.warn('Project sync failed; leaving existing projects unchanged', projectSyncError); }
+    } else { coreOk = false; if (projectSyncError) axDiagnostic('project_sync_failed'); }
 
     const attachmentRevision = DB.revision('attachments');
     const { data: attachments, error: attachmentError } = await supaClient.from('project_attachments').select('*');
@@ -233,7 +233,7 @@ DB.saveAttachments(mappedAtts);
       }
     }
   } catch (e) {
-    console.warn('Sync failed, using in-memory data:', e);
+    axDiagnostic('sync_failed');
     return false;
   }
 }

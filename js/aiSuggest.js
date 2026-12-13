@@ -149,7 +149,7 @@ async function generateAISuggestions() {
     loadAISuggestHistory();
   } catch (e) {
     if (!scope.current()) return;
-    console.error(e);
+    axDiagnostic('ai_generate_failed');
     if (results) results.innerHTML = `<div style="color:var(--red);font-size:.85rem;padding:14px;background:rgba(220,38,38,.06);border:1px solid rgba(220,38,38,.2);border-radius:var(--radius-lg);">${escapeHtml(e.message || 'Something went wrong. Please try again.')}</div>`;
   } finally {
     if (scope.current() && btn) { btn.disabled = false; btn.classList.remove('btn-loading'); btn.textContent = 'Generate ideas'; }
@@ -206,10 +206,10 @@ async function loadAISuggestHistory() {
       .limit(20);
     if (!scope.current()) return;
     window._aiSuggestHistory = error ? [] : (Array.isArray(data) ? data : []);
-    if (error) console.warn('AI history load failed:', error.message);
+    if (error) axDiagnostic('ai_history_failed');
   } catch (e) {
     if (!scope.current()) return;
-    console.warn(e);
+    axDiagnostic('ai_history_failed');
     window._aiSuggestHistory = [];
   }
   const el = document.getElementById('ais-history');
