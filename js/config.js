@@ -25,6 +25,18 @@ function s3TrackDownloadAuth(event, session) {
   s3DownloadAuthUser = userId;
 }
 
+// Local diagnostic events contain only fixed codes, never customer data or raw errors.
+// Keep repeated console messages bounded; no telemetry upload or persistent storage.
+const axDiagnosticCodes = new Set(['supabase_init','api_timeout','api_response_invalid','api_network_failure','s3_download_failed','stats_sync_failed','project_sync_failed','sync_failed','phone_lookup_failed','login_failed','chat_create_failed','chat_subscribe_failed','chat_send_failed','ai_generate_failed','ai_history_failed']);
+const axDiagnosticLast = new Map();
+function axDiagnostic(code) {
+  if (!axDiagnosticCodes.has(code)) return;
+  const now = Date.now(), last = axDiagnosticLast.get(code);
+  if (last !== undefined && now-last < 30000 && now>=last) return;
+  axDiagnosticLast.set(code,now);
+  console.warn('[Aalynex] '+code);
+}
+
 // A timeout does not prove the server operation failed. Never auto-retry a mutation.
 async function axApiJson(url, options, timeoutMs = 30000) {
   const controller = new AbortController();
@@ -32,11 +44,11 @@ async function axApiJson(url, options, timeoutMs = 30000) {
   try {
     const response = await fetch(url, {...options, cache:'no-store', signal:controller.signal});
     let data;
-    try { data = await response.json(); } catch (_) { throw Error('Invalid or unavailable service response.'); }
-    if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Invalid service response.');
+    try { data = await response.json(); } catch (_) { axDiagnostic('api_response_invalid'); throw Error('Invalid or unavailable service response.'); }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) { axDiagnostic('api_response_invalid'); throw Error('Invalid service response.'); }
     return {response,data};
   } catch (error) {
-    if (controller.signal.aborted) throw Error('Request timed out. Check the operation status before retrying.');
+    if (controller.signal.aborted) { axDiagnostic('api_timeout'); throw Error('Request timed out. Check the operation status before retrying.'); }
     throw error;
   } finally { clearTimeout(timer); }
 }
@@ -109,7 +121,7 @@ async function s3GetUrl(fileKey) {
     body: JSON.stringify({ action: 'download', fileKey })
   });
   if (!stillCurrent()) return null;
-  if (!res.ok) { console.error('[S3] get-s3-url DOWNLOAD failed — HTTP ' + res.status + ' (check Edge Function CORS / origin allowlist for this domain)'); return null; }
+  if (!res.ok) { axDiagnostic('s3_download_failed'); return null; }
   const { downloadUrl } = sign;
   if (!stillCurrent() || !axIsS3SignedUrl(downloadUrl)) return null;
 
@@ -143,6 +155,6 @@ try {
   supaClient.auth.onAuthStateChange(s3TrackDownloadAuth);
   console.log("✅ Supabase client initialized");
 } catch (e) {
-  console.warn("Supabase init failed:", e);
+  axDiagnostic('supabase_init');
   supaClient = null;
 }
