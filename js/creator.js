@@ -1826,14 +1826,19 @@ function cManagedEditing() {
   <div class="f-grid">${cards}</div>`;
 }
 
-function requestManagedEditor(id) {
+let axManagedPremiumRequest = 0;
+async function requestManagedEditor(id) {
+  if (!CU || CU.role !== 'creator' || !supaClient) return;
   const u = DB.users().find(x => x.id === id);
-  const name = u ? u.name : 'Editor';
-  if (isPremiumCreator()) {
-    openSendRequestModal(id, name);
-  } else {
-    openPremiumModal(id, name);
-  }
+  if (!u || !u.is_managed_editor) { showToast('Managed editor unavailable. Refresh and retry.', 'err'); return; }
+  const account = CU.id, epoch = window._premiumEpoch, accountEpoch = window._accountSessionEpoch || 0;
+  const page = currentCreatorPage, seq = ++axManagedPremiumRequest;
+  const active = await refreshPremiumStatusResult(CU);
+  if (!CU || CU.id !== account || window._premiumEpoch !== epoch ||
+      (window._accountSessionEpoch || 0) !== accountEpoch || seq !== axManagedPremiumRequest || currentCreatorPage !== page) return;
+  if (active === null) { showToast('Could not verify Premium. Please retry; do not pay again.', 'err'); return; }
+  if (active === true) openSendRequestModal(id, u.name || 'Editor');
+  else openPremiumModal(id, u.name || 'Editor');
 }
 
 function openPremiumModal(pendingId, pendingName) {
@@ -1859,6 +1864,7 @@ function openPremiumModal(pendingId, pendingName) {
 async function premiumApi(name, payload, ownerId, epoch) {
   if (!CU || CU.id !== ownerId || window._premiumEpoch !== epoch) throw new Error('Account changed. Please reopen checkout.');
   const { data: { session } } = await supaClient.auth.getSession();
+  if (!CU || CU.id !== ownerId || window._premiumEpoch !== epoch) throw new Error('Account changed. Please reopen checkout.');
   if (!session?.access_token || session.user?.id !== ownerId) throw new Error('Please log in again.');
   const response = await fetch(SUPABASE_URL + '/functions/v1/' + name, {
     method: 'POST', headers: { 'Content-Type': 'application/json', apikey: SUPABASE_KEY, Authorization: 'Bearer ' + session.access_token },
@@ -1972,12 +1978,13 @@ async function openPremiumManagement() {
           button.textContent='Confirming cancellation…';
           try {
             const result=await premiumApi('premium-cancel',{checkout_intent_id:sub.checkout_intent_id,confirm_immediate:true},ownerId,epoch);
-            if(!visible())return;
+            if(!owner())return;
             if(result.ok!==true||!['cancelled','expired'].includes(result.status))throw new Error('Cancellation not confirmed');
+            ++window._premiumStatusSeq;
             window._premiumActive=false;window._premiumCheckedAt=0;
             message('Subscription cancellation confirmed. No automatic refund was issued.');
             await refreshPremiumStatus(CU);
-            if(owner() && typeof renderC==='function')renderC('managed');
+            if(owner() && currentCreatorPage==='managed' && typeof renderC==='function')renderC('managed');
           } catch(error) {
             if(!visible())return;
             message('Cancellation not confirmed: '+error.message+' Close and reopen Manage to check. Do not create another payment; contact support if needed.');

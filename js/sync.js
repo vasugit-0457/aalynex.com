@@ -11,19 +11,25 @@ function resetPremiumSession() {
   window._premiumPlan = null;
   if (typeof _pendingManagedId !== 'undefined') { _pendingManagedId = null; _pendingManagedName = null; }
 }
-async function refreshPremiumStatus(user) {
-  if (!supaClient || !user || !CU || user.id !== CU.id) return false;
-  const epoch = window._premiumEpoch, userId = user.id, seq = ++window._premiumStatusSeq;
-  let active = false;
+// null means unavailable or superseded, not a verified free account.
+async function refreshPremiumStatusResult(user) {
+  if (!supaClient || !user || !CU || user.id !== CU.id) return null;
+  const epoch = window._premiumEpoch, accountEpoch = window._accountSessionEpoch || 0;
+  const userId = user.id, seq = ++window._premiumStatusSeq;
+  let active = null;
   try {
     const { data, error } = await supaClient.rpc('has_verified_premium', { p_user_id: userId });
-    active = !error && data === true;
-  } catch (_) { active = false; }
-  if (!CU || CU.id !== userId || window._premiumEpoch !== epoch || seq !== window._premiumStatusSeq) return false;
-  window._premiumActive = active;
+    if (!error && typeof data === 'boolean') active = data;
+  } catch (_) {}
+  if (!CU || CU.id !== userId || window._premiumEpoch !== epoch ||
+      (window._accountSessionEpoch || 0) !== accountEpoch || seq !== window._premiumStatusSeq) return null;
+  window._premiumActive = active === true;
   window._premiumUserId = userId;
-  window._premiumCheckedAt = Date.now();
+  window._premiumCheckedAt = active === null ? 0 : Date.now();
   return active;
+}
+async function refreshPremiumStatus(user) {
+  return (await refreshPremiumStatusResult(user)) === true;
 }
 
 // ═══════════════════════════════════════════════
