@@ -571,7 +571,7 @@ async function loginSuccess(u) {
 
   // ⚡ FAST DASHBOARD: pehle sirf core data (profiles + projects + attachments)
   // load karo taaki dashboard TURANT dikhe. Messages + S3 signing (heavy) background me.
-  await syncFromSupabase(u, { coreOnly: true });
+  const coreReady = await syncFromSupabase(u, { coreOnly: true });
   if (!ownsSession()) return;
 
   if (u.role === 'freelancer') {
@@ -601,7 +601,7 @@ async function loginSuccess(u) {
   }
 
   // Background: full sync (messages / chat previews) — dashboard ko block nahi karta.
-  syncFromSupabase(u).then(() => {
+  syncFromSupabase(u, coreReady ? { inboxOnly: true } : {}).then(() => {
     if (ownsSession() && typeof updateChatSidebarPreviews === 'function') updateChatSidebarPreviews();
   }).catch(() => {});
 

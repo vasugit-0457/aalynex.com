@@ -37,25 +37,43 @@ async function refreshPremiumStatus(user) {
 // ═══════════════════════════════════════════════
 // Separate core and inbox generations: a core-only refresh never supersedes an inbox read.
 let axCoreSyncSeq = 0, axInboxSyncSeq = 0;
+// Read complete bounded snapshots; never replace a cache with a truncated page.
+async function axReadSyncPages(makeQuery, current, pageSize = 500, maxPages = 40) {
+  const rows = [], ids = new Set();
+  for (let page=0; page<maxPages; page++) {
+    if (!current()) return {data:null,error:Error('Snapshot superseded')};
+    const {data,error} = await makeQuery().range(page*pageSize,(page+1)*pageSize-1);
+    if (!current() || error || !Array.isArray(data)) return {data:null,error:error||Error('Snapshot unavailable')};
+    for (const row of data) {
+      if (!row?.id || ids.has(row.id)) return {data:null,error:Error('Snapshot changed during pagination')};
+      ids.add(row.id); rows.push(row);
+    }
+    if (data.length < pageSize) return {data:rows,error:null};
+  }
+  return {data:null,error:Error('Snapshot exceeds safe page limit')};
+}
 async function syncFromSupabase(u, opts = {}) {
   // opts.coreOnly = true  ->  sirf profiles + projects + attachments (FAST).
   // Heavy conversations/messages + per-message S3 URL signing skip ho jaata hai.
   if (!supaClient || !u || !CU || CU.id !== u.id) return;
   const sessionEpoch = window._accountSessionEpoch || 0;
   const ownsSession = () => CU && CU.id === u.id && (window._accountSessionEpoch || 0) === sessionEpoch;
-  const coreSeq = ++axCoreSyncSeq;
+  const coreSeq = opts.inboxOnly ? null : ++axCoreSyncSeq;
   const inboxSeq = opts.coreOnly ? null : ++axInboxSyncSeq;
-  const coreCurrent = () => ownsSession() && coreSeq === axCoreSyncSeq;
+  const coreCurrent = () => ownsSession() && coreSeq !== null && coreSeq === axCoreSyncSeq;
+  let coreOk = true;
   const inboxCurrent = () => ownsSession() && inboxSeq === axInboxSyncSeq;
   try {
+    if (!opts.inboxOnly) {
     const userRevision = DB.revision('users');
     const { data: profiles, error: profileError } = await supaClient.from('profiles').select(AX_PROFILE_PUBLIC_FIELDS);
     if (!ownsSession()) return;
     if (coreCurrent() && DB.revision('users') === userRevision && Array.isArray(profiles) && !profileError) {
       const visibleIds = new Set(profiles.map(p => p.id));
       const localUsers = DB.users().filter(p => visibleIds.has(p.id));
+      const localById = new Map(localUsers.map(p => [p.id,p]));
       profiles.forEach(p => {
-        const exists = localUsers.find(x => x.id === p.id);
+        const exists = localById.get(p.id);
         const mapped = {
           id: p.id, name: p.name || 'User', email: '',
           phone: p.id === CU.id ? (CU.phone || '') : '',
@@ -95,29 +113,30 @@ DB.saveUsers(localUsers);
           x.managed_id = mSet[x.id] || '';
         });
         DB.saveUsers(usersNow);
-      } catch (e) { /* managed_editors optional */ }
-    }
+      } catch (e) { coreOk = false; /* preserve retry on failure */ }
+    } else coreOk = false;
 
     // Skip superseded core work but keep the independent inbox refresh eligible.
     if (coreCurrent()) {
     // Fail closed: read server-verified entitlement, never trust browser-written status.
-    await refreshPremiumStatus(u);
+    if (await refreshPremiumStatusResult(u) === null) coreOk = false;
     if (!ownsSession()) return;
 
     // ── Premium plan (admin-controlled price → shown live on main site) ──
     try {
-      const { data: _plan } = await supaClient.from('subscription_plans')
+      const { data: _plan, error: planError } = await supaClient.from('subscription_plans')
         .select('id, name, price, trial_days, features').eq('plan_key', 'aalynex_premium').eq('is_active', true).maybeSingle();
       if (!ownsSession()) return;
-      if (coreCurrent() && _plan) window._premiumPlan = _plan;
-    } catch (e) {}
+      if (coreCurrent() && !planError && _plan) window._premiumPlan = _plan;
+      if (planError) coreOk = false;
+    } catch (e) { coreOk = false; }
 
     // Stats are public aggregated numbers, not raw client/project details.
     const { data: statsRows, error: statsError } = await supaClient.from('public_freelancer_stats')
       .select('freelancer_id,completed_projects,avg_rating,total_reviews,recent_completed_7d,recent_rated_7d');
     if (!ownsSession()) return;
     if (coreCurrent() && !statsError && Array.isArray(statsRows)) DB.saveFreelancerStats(statsRows);
-    else if (statsError) console.warn('Public freelancer stats unavailable', statsError);
+    else { coreOk = false; if (statsError) console.warn('Public freelancer stats unavailable', statsError); }
 
     // Once RLS is tightened, only owned/assigned/invited projects will be returned.
     const projectRevision = DB.revision('projects');
@@ -137,9 +156,7 @@ DB.saveUsers(localUsers);
       mapped.sort((a, b) => (a.createdAt - b.createdAt) || String(a.id).localeCompare(String(b.id)));
 DB.saveProjects(mapped);
       if (u.role === 'freelancer' && typeof axEnsureOpenMarketRealtime === 'function') axEnsureOpenMarketRealtime(u);
-    } else if (projectSyncError) {
-      console.warn('Project sync failed; leaving existing projects unchanged', projectSyncError);
-    }
+    } else { coreOk = false; if (projectSyncError) console.warn('Project sync failed; leaving existing projects unchanged', projectSyncError); }
 
     const attachmentRevision = DB.revision('attachments');
     const { data: attachments, error: attachmentError } = await supaClient.from('project_attachments').select('*');
@@ -153,35 +170,44 @@ DB.saveProjects(mapped);
       mappedAtts.sort((a, b) => String(a.projectId).localeCompare(String(b.projectId))
   || String(a.id).localeCompare(String(b.id)));
 DB.saveAttachments(mappedAtts);
-    }
+    } else coreOk = false;
     } // core generation
+    } // not inbox-only
 
     // ⚡ FAST PATH: dashboard/non-chat pages ko messages ki zaroorat nahi —
     // yahi block (messages fetch + S3 signing) sabse slow tha.
-    if (opts.coreOnly || !inboxCurrent()) return;
+    if (opts.coreOnly) return coreCurrent() && coreOk;
+    if (!inboxCurrent()) return;
     const messageRevision = DB.revision('messages');
 
-    const { data: convos, error: convoError } = await supaClient.from('conversations')
-      .select('*')
-      .or(`user1_id.eq.${u.id},user2_id.eq.${u.id}`);
+    const snapshotCurrent = () => inboxCurrent() && DB.revision('messages') === messageRevision;
+    const { data: convos, error: convoError } = await axReadSyncPages(() => supaClient.from('conversations')
+      .select('id,user1_id,user2_id')
+      .or(`user1_id.eq.${u.id},user2_id.eq.${u.id}`).order('id',{ascending:true}),snapshotCurrent);
     if (!ownsSession()) return;
 
     if (!inboxCurrent() || convoError || !Array.isArray(convos) || DB.revision('messages') !== messageRevision) return;
     if (convos.length === 0) { DB.saveMessages({}); return; }
     if (convos.length > 0) {
-      const convoIds = convos.map(c => c.id);
-
-      const { data: messages, error: messageError } = await supaClient.from('messages')
-        .select('*')
-        .in('conversation_id', convoIds)
-        .order('created_at', { ascending: true });
+      const convoIds = convos.map(c => c.id), byConversation = new Map(convos.map(c=>[c.id,c]));
+      const messages = [];
+      let messageError = null;
+      // Chunk filters to avoid oversized request URLs for accounts with many chats.
+      for (let offset=0; offset<convoIds.length; offset+=100) {
+        const batch=convoIds.slice(offset,offset+100);
+        const result=await axReadSyncPages(() => supaClient.from('messages')
+          .select('id,conversation_id,sender_id,receiver_id,text,file_url,reply_to_message_id,created_at')
+          .in('conversation_id',batch).order('created_at',{ascending:true}).order('id',{ascending:true}),snapshotCurrent);
+        if (result.error) { messageError=result.error; break; }
+        messages.push(...result.data);
+      }
       if (!ownsSession()) return;
 
       if (inboxCurrent() && DB.revision('messages') === messageRevision && !messageError && Array.isArray(messages)) {
         const msgMap = {};
         for (const m of messages) {  // for...of for async/await
           if (typeof axChatObserveRow === 'function') axChatObserveRow(m);
-          const c = convos.find(x => x.id === m.conversation_id);
+          const c = byConversation.get(m.conversation_id);
           if (c) {
             const otherId = c.user1_id === u.id ? c.user2_id : c.user1_id;
             const key = [u.id, otherId].sort().join('_');
@@ -208,5 +234,6 @@ DB.saveAttachments(mappedAtts);
     }
   } catch (e) {
     console.warn('Sync failed, using in-memory data:', e);
+    return false;
   }
 }
