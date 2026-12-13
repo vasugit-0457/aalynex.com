@@ -35,17 +35,25 @@ async function refreshPremiumStatus(user) {
 // ═══════════════════════════════════════════════
 //  SYNC — pull profiles, projects, attachments, conversations, messages
 // ═══════════════════════════════════════════════
+// Separate core and inbox generations: a core-only refresh never supersedes an inbox read.
+let axCoreSyncSeq = 0, axInboxSyncSeq = 0;
 async function syncFromSupabase(u, opts = {}) {
   // opts.coreOnly = true  ->  sirf profiles + projects + attachments (FAST).
   // Heavy conversations/messages + per-message S3 URL signing skip ho jaata hai.
   if (!supaClient || !u || !CU || CU.id !== u.id) return;
   const sessionEpoch = window._accountSessionEpoch || 0;
   const ownsSession = () => CU && CU.id === u.id && (window._accountSessionEpoch || 0) === sessionEpoch;
+  const coreSeq = ++axCoreSyncSeq;
+  const inboxSeq = opts.coreOnly ? null : ++axInboxSyncSeq;
+  const coreCurrent = () => ownsSession() && coreSeq === axCoreSyncSeq;
+  const inboxCurrent = () => ownsSession() && inboxSeq === axInboxSyncSeq;
   try {
-    const { data: profiles } = await supaClient.from('profiles').select(AX_PROFILE_PUBLIC_FIELDS);
+    const userRevision = DB.revision('users');
+    const { data: profiles, error: profileError } = await supaClient.from('profiles').select(AX_PROFILE_PUBLIC_FIELDS);
     if (!ownsSession()) return;
-    if (profiles && profiles.length) {
-      const localUsers = DB.users();
+    if (coreCurrent() && DB.revision('users') === userRevision && Array.isArray(profiles) && !profileError) {
+      const visibleIds = new Set(profiles.map(p => p.id));
+      const localUsers = DB.users().filter(p => visibleIds.has(p.id));
       profiles.forEach(p => {
         const exists = localUsers.find(x => x.id === p.id);
         const mapped = {
@@ -62,8 +70,8 @@ async function syncFromSupabase(u, opts = {}) {
           specialization: p.specialization || '',
           min_price_longform: (p.min_price_longform != null ? p.min_price_longform : null),
           min_price_reel: (p.min_price_reel != null ? p.min_price_reel : null),
-          is_managed_editor: false,
-          managed_id: ''
+          is_managed_editor: exists?.is_managed_editor === true,
+          managed_id: exists?.managed_id || ''
         };
         if (!exists) localUsers.push(mapped); else {
           for(const key of ['upi_id','bank_account_name','bank_account_number','ifsc_code','upiId','bankAccountName','bankAccountNumber','ifscCode'])delete exists[key];
@@ -75,9 +83,11 @@ DB.saveUsers(localUsers);
 
       // ── Managed Editors (admin-controlled) — mark which freelancers are managed ──
       try {
-        const { data: managed } = await supaClient.from('managed_editors').select('freelancer_id, unique_id');
+        const managedRevision = DB.revision('users');
+        const { data: managed, error: managedError } = await supaClient.from('managed_editors').select('freelancer_id, unique_id');
         if (!ownsSession()) return;
-        const mSet = {};
+        if (managedError || !Array.isArray(managed) || !coreCurrent() || DB.revision('users') !== managedRevision) throw Error('Managed editor snapshot unavailable or superseded');
+        const mSet = Object.create(null);
         (managed || []).forEach(m => { mSet[m.freelancer_id] = m.unique_id; });
         const usersNow = DB.users();
         usersNow.forEach(x => {
@@ -88,6 +98,8 @@ DB.saveUsers(localUsers);
       } catch (e) { /* managed_editors optional */ }
     }
 
+    // Skip superseded core work but keep the independent inbox refresh eligible.
+    if (coreCurrent()) {
     // Fail closed: read server-verified entitlement, never trust browser-written status.
     await refreshPremiumStatus(u);
     if (!ownsSession()) return;
@@ -97,20 +109,21 @@ DB.saveUsers(localUsers);
       const { data: _plan } = await supaClient.from('subscription_plans')
         .select('id, name, price, trial_days, features').eq('plan_key', 'aalynex_premium').eq('is_active', true).maybeSingle();
       if (!ownsSession()) return;
-      if (_plan) window._premiumPlan = _plan;
+      if (coreCurrent() && _plan) window._premiumPlan = _plan;
     } catch (e) {}
 
     // Stats are public aggregated numbers, not raw client/project details.
     const { data: statsRows, error: statsError } = await supaClient.from('public_freelancer_stats')
       .select('freelancer_id,completed_projects,avg_rating,total_reviews,recent_completed_7d,recent_rated_7d');
     if (!ownsSession()) return;
-    if (Array.isArray(statsRows)) DB.saveFreelancerStats(statsRows);
+    if (coreCurrent() && !statsError && Array.isArray(statsRows)) DB.saveFreelancerStats(statsRows);
     else if (statsError) console.warn('Public freelancer stats unavailable', statsError);
 
     // Once RLS is tightened, only owned/assigned/invited projects will be returned.
+    const projectRevision = DB.revision('projects');
     const { data: projects, error: projectSyncError } = await supaClient.from('projects').select('*');
     if (!ownsSession()) return;
-    if (Array.isArray(projects) && !projectSyncError) {
+    if (coreCurrent() && DB.revision('projects') === projectRevision && Array.isArray(projects) && !projectSyncError) {
       const mapped = projects.map(p => ({
         id: p.id, creatorId: p.creator_id, freelancerId: p.freelancer_id || null,
         invited_freelancers: p.invited_freelancers || [],
@@ -128,9 +141,10 @@ DB.saveProjects(mapped);
       console.warn('Project sync failed; leaving existing projects unchanged', projectSyncError);
     }
 
-    const { data: attachments } = await supaClient.from('project_attachments').select('*');
+    const attachmentRevision = DB.revision('attachments');
+    const { data: attachments, error: attachmentError } = await supaClient.from('project_attachments').select('*');
     if (!ownsSession()) return;
-    if (attachments && attachments.length) {
+    if (coreCurrent() && DB.revision('attachments') === attachmentRevision && Array.isArray(attachments) && !attachmentError) {
       const mappedAtts = attachments.map(a => ({
         id: a.id, projectId: a.project_id, name: a.file_name,
         file_url: a.file_url,   // ← THIS WAS MISSING (preserved fix)
@@ -140,26 +154,30 @@ DB.saveProjects(mapped);
   || String(a.id).localeCompare(String(b.id)));
 DB.saveAttachments(mappedAtts);
     }
+    } // core generation
 
     // ⚡ FAST PATH: dashboard/non-chat pages ko messages ki zaroorat nahi —
     // yahi block (messages fetch + S3 signing) sabse slow tha.
-    if (opts.coreOnly) return;
+    if (opts.coreOnly || !inboxCurrent()) return;
+    const messageRevision = DB.revision('messages');
 
-    const { data: convos } = await supaClient.from('conversations')
+    const { data: convos, error: convoError } = await supaClient.from('conversations')
       .select('*')
       .or(`user1_id.eq.${u.id},user2_id.eq.${u.id}`);
     if (!ownsSession()) return;
 
-    if (convos && convos.length > 0) {
+    if (!inboxCurrent() || convoError || !Array.isArray(convos) || DB.revision('messages') !== messageRevision) return;
+    if (convos.length === 0) { DB.saveMessages({}); return; }
+    if (convos.length > 0) {
       const convoIds = convos.map(c => c.id);
 
-      const { data: messages } = await supaClient.from('messages')
+      const { data: messages, error: messageError } = await supaClient.from('messages')
         .select('*')
         .in('conversation_id', convoIds)
         .order('created_at', { ascending: true });
       if (!ownsSession()) return;
 
-      if (messages && messages.length > 0) {
+      if (inboxCurrent() && DB.revision('messages') === messageRevision && !messageError && Array.isArray(messages)) {
         const msgMap = {};
         for (const m of messages) {  // for...of for async/await
           if (typeof axChatObserveRow === 'function') axChatObserveRow(m);

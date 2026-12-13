@@ -1125,75 +1125,59 @@ async function handleIncomingRealtimeMessage(payload, otherUserId) {
 }
 
 let _chatPollInterval = null;
-
+let axChatPollGeneration = 0;
 function startChatPolling() {
-  stopChatPolling(); // Clear any existing poll first
-
+  stopChatPolling();
+  const generation = axChatPollGeneration;
+  let busy = false;
   _chatPollInterval = setInterval(async () => {
-    if (!CU || !currentChatUserId || !supaClient) return;
-
+    if (busy || !CU || !currentChatUserId || !supaClient) return;
+    const owner = axChatOwner(CU.id), other = currentChatUserId;
+    const current = () => owner.owns() && generation === axChatPollGeneration && currentChatUserId === other;
+    busy = true;
     try {
-      const convId = await getOrCreateConversation(CU.id, currentChatUserId);
-      if (!convId) return;
-
-      const key = [CU.id, currentChatUserId].sort().join('_');
-      const allMsgs = DB.messages();
-      const msgs = allMsgs[key] || [];
-
-      // Only fetch messages newer than what we already have
-      const lastTime = msgs.length
-        ? new Date(msgs[msgs.length - 1].time).toISOString()
-        : new Date(0).toISOString();
-
-      const { data: fresh } = await supaClient
-        .from('messages')
-        .select('*')
-        .eq('conversation_id', convId)
-        .gt('created_at', lastTime)
-        .order('created_at', { ascending: true });
-
-      if (!fresh || fresh.length === 0) return;
-
+      // Polling is read-only; switching chats must never create a conversation.
+      const [a,b] = [owner.id,other].sort();
+      const {data: convo,error: convoError} = await supaClient.from('conversations').select('id').eq('user1_id',a).eq('user2_id',b).maybeSingle();
+      if (!current() || convoError || !convo?.id) return;
+      const key = [owner.id,other].sort().join('_');
+      const cached = DB.messages()[key] || [];
+      const latest = cached.reduce((max,m) => Math.max(max,Number(m.time)||0),0);
+      const {data:fresh,error} = await supaClient.from('messages').select('*')
+        .eq('conversation_id',convo.id).gte('created_at',new Date(latest).toISOString())
+        .order('created_at',{ascending:true});
+      if (!current() || error || !Array.isArray(fresh)) return;
+      // Re-read after the network wait so concurrent realtime inserts are retained.
+      const allMsgs = DB.messages(), msgs = (allMsgs[key] || []).slice();
+      const ids = new Set(msgs.map(m => m.id));
       let updated = false;
       for (const m of fresh) {
+        if (!m?.id || m.conversation_id !== convo.id ||
+          !((m.sender_id===owner.id && m.receiver_id===other)||(m.sender_id===other && m.receiver_id===owner.id))) continue;
         axChatObserveRow(m);
-        if (msgs.find(x => x.id === m.id)) continue; // skip duplicates
-
-        const fileUrl = m.file_url || null;
-
-        msgs.push({
-          id:       m.id,
-          from:     m.sender_id,
-          text:     m.text,
-          file_url: fileUrl,
-          replyToMessageId: m.reply_to_message_id || null,
-          time:     new Date(m.created_at).getTime()
-        });
+        if (ids.has(m.id)) continue;
+        ids.add(m.id);
+        msgs.push({id:m.id,from:m.sender_id,text:m.text,file_url:m.file_url||null,
+          replyToMessageId:m.reply_to_message_id||null,time:new Date(m.created_at).getTime()});
         renderedMessageIds.add(m.id);
         updated = true;
       }
-
-      if (updated) {
+      if (updated && current()) {
+        msgs.sort((a,b)=>a.time-b.time||String(a.id).localeCompare(String(b.id)));
         allMsgs[key] = msgs;
         DB.saveMessages(allMsgs);
-        const el = document.getElementById('chat-msgs-el');
-        if (el) {
-          el.innerHTML = renderMsgs(msgs, CU.id);
-          scrollChatToBottom();
-        }
+        const el=document.getElementById('chat-msgs-el');
+        if(el){el.innerHTML=renderMsgs(msgs,owner.id);scrollChatToBottom();}
         updateChatSidebarPreviews();
       }
-
-    } catch (e) { /* silent — polling is best-effort */ }
-
-  }, 4000); // polls every 4 seconds
+    } catch (_) { /* polling remains best-effort */ }
+    finally { busy = false; }
+  },4000);
 }
-
 function stopChatPolling() {
-  if (_chatPollInterval) {
-    clearInterval(_chatPollInterval);
-    _chatPollInterval = null;
-  }
+  ++axChatPollGeneration;
+  if (_chatPollInterval !== null) clearInterval(_chatPollInterval);
+  _chatPollInterval = null;
 }
 
 async function axLegacyAttachmentSendMsg(myId, otherId, overrideFileUrl = null, overrideFileName = null, overrideText = null) {
